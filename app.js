@@ -1859,6 +1859,13 @@ function isLegendaryClient(clientId) {
     .includes("legend");
 }
 
+function isEzerClient(clientId) {
+  return String(clientName(clientId) || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
+    .includes("ezer");
+}
+
 // Triple J asked for On Duty Time and Issues / Comments off the daily recap
 // for now. The columns are only hidden: both fields stay on the row and keep
 // whatever was already typed into them, so turning this off brings them back
@@ -5959,6 +5966,31 @@ ${lowFuelLine}
 ⚠️ Please complete your pre-trip inspection and certify your logs before starting.
 
 📢 Please confirm receipt and notify us once you arrive at the yard. Thank you!`;
+  }
+
+  // Ezer's own wording. The two times are the same ones every account uses --
+  // yard arrival, then the Relay sign-in 12 minutes before Stop 1 -- but each
+  // is spelled out with what the driver has to do at that moment, because
+  // "BT Clear" means nothing to a driver who has not been told.
+  if (isEzerClient(row.clientId)) {
+    const relaySignIn = subtractMinutes(row.stopOneupcoming, 12) || "\u2014";
+
+    return `\u{1f44b} Hello ${row.driverAssigned || "\u2014"},
+
+\u{1f4cd} Yard Arrival Time: ${row.requestedStart || "\u2014"}
+(Please punch in on ADP and go ON DUTY in Geotab)
+
+\u{1f7e2} Relay Sign-In / Start Time: ${relaySignIn}
+(Sign in to Amazon Relay, complete your pre-trip inspection, and click Start Work.)
+
+\u{1f69b} Assigned Truck: ${row.truck || "\u2014"}
+\u26fd Fuel Level (%): ${row.fuel || "\u2014"}
+${lowFuelLine}
+\u26a0\ufe0f Please ensure your truck inspection is completed and your logs are certified before going ON DUTY.
+
+\u{1f4e2} Please confirm receipt of this message and notify us as soon as you arrive at the yard.
+
+Thank you!`;
   }
 
   // Same offset as the Requested Start column (30 min before Stop 1). Triple J
