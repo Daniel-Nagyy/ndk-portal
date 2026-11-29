@@ -1725,11 +1725,15 @@ setInterval(() => { if (session) refreshAllData(false); }, 90000);
     }
   }
 
-  async function loadTruckAssignBoard() {
+  async function loadTruckAssignBoard({ refreshYard = false } = {}) {
     taLoading = !taBoard;
     const params = new URLSearchParams();
     if (taDay) params.set("day", taDay);
     params.set("turnaround", String(taTurnaround));
+    // Positions are cached for a minute and a half on the server, so only an
+    // explicit Refresh asks Geotab again. Opening the board must not be a new
+    // login every time.
+    if (refreshYard) params.set("yard", "refresh");
     await taCall(`/api/truck-assign/board?${params}`, null, { label: "board" });
   }
 
@@ -6636,6 +6640,7 @@ ${lowFuelLine}
                       <button class="ta-lock ${r.locked ? "is-on" : ""}" type="button"
                               data-action="ta-lock" data-block="${escapeHtml(r.blockId)}"
                               title="${r.locked ? "Marked DO NOT SWAP" : "Mark DO NOT SWAP"}">${r.locked ? "🔒" : "🔓"}</button>
+                      ${taYardBadge(r.yard)}
                     </td>
                     <td class="ta-time">${escapeHtml(r.startTime)}</td>
                     <td class="ta-time">
@@ -6677,9 +6682,55 @@ ${lowFuelLine}
       ${taNote ? taNoteHtml() : ""}
       ${toolbar}
       ${stats}
+      ${taYardLine(board.yard)}
       ${problemList}
       ${table}
       ${panels}`;
+  }
+
+  // Where the truck is standing right now, from Geotab. Shown as fact, not as a
+  // warning: a truck out on the road at two in the afternoon is exactly where
+  // it should be for a half past seven block, and flagging that would bury the
+  // overlaps this board exists to catch.
+  function taYardBadge(yard) {
+    if (!yard) return "";
+    const label = yard.state === "yard" ? (yard.zone || "at the yard")
+      : yard.state === "out" ? "on the road"
+      : yard.state === "stale" ? `no fix ${taAge(yard.ageMinutes)}`
+      : "no position";
+    const title = yard.state === "yard"
+      ? `In the yard${yard.zone ? ` (${yard.zone})` : ""}, on the last Geotab fix`
+      : yard.state === "out" ? "Geotab has it outside every yard zone"
+      : "Geotab has no recent position, so where this truck is standing is unknown";
+    return `<span class="ta-yard ta-yard--${yard.state}" title="${escapeHtml(title)}">${escapeHtml(label)}</span>`;
+  }
+
+  function taAge(minutes) {
+    if (minutes == null) return "";
+    if (minutes < 60) return `${minutes}m`;
+    const h = Math.floor(minutes / 60);
+    const m = minutes % 60;
+    return m ? `${h}h ${m}m` : `${h}h`;
+  }
+
+  // One line saying whether the positions can be trusted, and how old they are.
+  function taYardLine(yard) {
+    if (!yard) return "";
+    if (!yard.ok) {
+      return `<div class="ta-yard-line ta-yard-line--off">
+        <span>Geotab positions unavailable — ${escapeHtml(yard.error || "no answer")}. The rest of the board still works.</span>
+        <button class="btn-ghost" type="button" data-action="ta-yard-refresh">Try again</button>
+      </div>`;
+    }
+    const seen = yard.asOf ? new Date(yard.asOf) : null;
+    const when = seen ? seen.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "just now";
+    const counts = yard.counts || {};
+    return `<div class="ta-yard-line ${yard.stale ? "ta-yard-line--stale" : ""}">
+      <span><b>${counts.yard || 0}</b> in the yard · <b>${counts.out || 0}</b> on the road ·
+        <b>${(counts.stale || 0) + (counts.nofix || 0)}</b> no recent fix</span>
+      <span class="ta-yard-when">${yard.stale ? "Last good read" : "As of"} ${escapeHtml(when)}${yard.zones && yard.zones.length ? ` · ${escapeHtml(yard.zones.join(", "))}` : ""}</span>
+      <button class="btn-ghost" type="button" data-action="ta-yard-refresh">Refresh</button>
+    </div>`;
   }
 
   function taNoteHtml() {
@@ -8048,6 +8099,12 @@ if (recapToggle) {
         const next = action.dataset.panel || "";
         taPanel = taPanel === next ? "" : next;
         render();
+        return;
+      }
+      case "ta-yard-refresh": {
+        taNote = { ok: true, text: "Asking Geotab where the trucks are…" };
+        render();
+        loadTruckAssignBoard({ refreshYard: true });
         return;
       }
       case "ta-lock": {

@@ -300,4 +300,23 @@ console.log("\n--- a corrected re-upload keeps the morning's work");
   eq("every truck is still where it was", after, assignedBefore);
 }
 
+
+console.log("\n--- the board survives Geotab being unavailable");
+{
+  // This test account has no Geotab credentials, which is the same shape as an
+  // outage: the board must come back whole, saying plainly that the positions
+  // are missing rather than failing the request or dropping the rows.
+  const { status, json } = await call("GET", `/api/truck-assign/board?day=${DAY}`, { token: A.token });
+  eq("the board still answers 200", status, 200);
+  eq("still 31 blocks", json.rows.length, 31);
+  ok("it says positions are unavailable", json.yard && json.yard.ok === false);
+  ok("and why", /credential/i.test(json.yard.error || ""));
+  ok("no row claims to know where its truck is", json.rows.every((r) => !r.yard));
+  ok("and the summary does not pretend to count them", json.summary.atYard === null);
+
+  const forced = (await call("GET", `/api/truck-assign/board?day=${DAY}&yard=refresh`, { token: A.token })).json;
+  eq("a forced refresh behaves the same", forced.yard.ok, false);
+  eq("and still returns the board", forced.rows.length, 31);
+}
+
 finish();

@@ -45,6 +45,7 @@ import { readinessForAccount } from './readiness-cache.mjs';
 import { startTourWatch } from './tour-watch.mjs';
 import { getZones, getVehiclePositions } from './geotab.mjs';
 import { isYardZone, trucksInYard } from './yard.mjs';
+import { yardForAccount, peekYard } from './yard-cache.mjs';
 import { notifyAccount, sendPushToAccount } from './notify.mjs';
 dotenv.config();
 
@@ -1186,13 +1187,16 @@ const SLOT_ACCOUNTS = (process.env.DRIVER_SLOTS_ACCOUNTS || '')
 
   // Everything the board needs for one day, worked out server-side so the
   // browser never has to agree with the server about what overlaps.
-  const assignBoardFor = (accountId, day, turnaround) => {
+  const assignBoardFor = (accountId, day, turnaround, yardState = null) => {
     const blocks = assignBlocksAround(accountId, day);
     const trucks = truckRoster(accountId);
     const { assignments, locked, notes } = getTruckAssignments(accountId);
     const { map: restrictions, list: restrictionList } = getDriverRestrictions(accountId);
+    // Positions are passed in, never fetched here: this runs on every click
+    // that re-renders the board, and only the GET waits on Geotab.
+    const yard = yardState && yardState.ok ? yardState.byTruck : null;
     const plan = planDay({
-      blocks, trucks, assignments, restrictions, day,
+      blocks, trucks, assignments, restrictions, day, yard,
       turnaroundMinutes: assignTurnaround(turnaround),
     });
     // The lock and the dispatcher's own note belong to the row, not the plan.
@@ -1212,6 +1216,14 @@ const SLOT_ACCOUNTS = (process.env.DRIVER_SLOTS_ACCOUNTS || '')
       restrictions: restrictionList,
       drivers,
       turnaroundMinutes: assignTurnaround(turnaround),
+      yard: yardState ? {
+        ok: !!yardState.ok,
+        stale: !!yardState.stale,
+        error: yardState.error || null,
+        asOf: yardState.asOf || null,
+        zones: yardState.zones || [],
+        counts: yardState.counts || null,
+      } : null,
     };
   };
 
@@ -1230,14 +1242,22 @@ const SLOT_ACCOUNTS = (process.env.DRIVER_SLOTS_ACCOUNTS || '')
       || (upcoming && upcoming.day)
       || (days.length && days[days.length - 1].day)
       || today;
-    try {
-      sendJson(200, {
-        success: true, accountId,
-        ...assignBoardFor(accountId, day, url.searchParams.get('turnaround')),
-      });
-    } catch (error) {
-      sendJson(500, { success: false, error: simplifyError(error) });
-    }
+    (async () => {
+      try {
+        // The one place that waits on Geotab. It never throws -- a failure
+        // comes back as { ok: false, error } and the board renders without
+        // positions rather than not at all.
+        const yardState = await yardForAccount(accountId, {
+          force: url.searchParams.get('yard') === 'refresh',
+        });
+        sendJson(200, {
+          success: true, accountId,
+          ...assignBoardFor(accountId, day, url.searchParams.get('turnaround'), yardState),
+        });
+      } catch (error) {
+        sendJson(500, { success: false, error: simplifyError(error) });
+      }
+    })();
     return;
   }
 
@@ -1272,7 +1292,7 @@ const SLOT_ACCOUNTS = (process.env.DRIVER_SLOTS_ACCOUNTS || '')
           || stats.first;
         sendJson(200, {
           success: true, stats,
-          ...assignBoardFor(accountId, day, body.turnaround),
+          ...assignBoardFor(accountId, day, body.turnaround, peekYard(accountId)),
         });
       } catch (error) {
         sendJson(400, { success: false, error: simplifyError(error) });
@@ -1304,7 +1324,7 @@ const SLOT_ACCOUNTS = (process.env.DRIVER_SLOTS_ACCOUNTS || '')
           by: authUser.email || authUser.id,
         });
         const day = String(body.day || '').trim() || new Date().toISOString().slice(0, 10);
-        sendJson(200, { success: true, ...assignBoardFor(accountId, day, body.turnaround) });
+        sendJson(200, { success: true, ...assignBoardFor(accountId, day, body.turnaround, peekYard(accountId)) });
       } catch (error) {
         sendJson(400, { success: false, error: simplifyError(error) });
       }
@@ -1329,14 +1349,18 @@ const SLOT_ACCOUNTS = (process.env.DRIVER_SLOTS_ACCOUNTS || '')
         const blocks = assignBlocksAround(accountId, day);
         const { assignments } = getTruckAssignments(accountId);
         const { map: restrictions } = getDriverRestrictions(accountId);
+        // Filling is worth waiting on Geotab for: between two trucks that both
+        // fit, the one already standing in the yard is the one to hand over.
+        const yardState = await yardForAccount(accountId);
         const { picks, unfilled } = suggestAssignments({
           blocks, trucks: truckRoster(accountId), assignments, restrictions, day,
           turnaroundMinutes: assignTurnaround(body.turnaround),
+          yard: yardState && yardState.ok ? yardState.byTruck : null,
         });
         setTruckAssignments(accountId, picks, authUser.email || authUser.id);
         sendJson(200, {
           success: true, filled: Object.keys(picks).length, unfilled,
-          ...assignBoardFor(accountId, day, body.turnaround),
+          ...assignBoardFor(accountId, day, body.turnaround, yardState),
         });
       } catch (error) {
         sendJson(400, { success: false, error: simplifyError(error) });
@@ -1357,7 +1381,7 @@ const SLOT_ACCOUNTS = (process.env.DRIVER_SLOTS_ACCOUNTS || '')
         const day = String(body.day || '').trim();
         if (!day) return sendJson(400, { success: false, error: 'No day given' });
         const cleared = clearTruckAssignmentsForDay(accountId, day);
-        sendJson(200, { success: true, cleared, ...assignBoardFor(accountId, day, body.turnaround) });
+        sendJson(200, { success: true, cleared, ...assignBoardFor(accountId, day, body.turnaround, peekYard(accountId)) });
       } catch (error) {
         sendJson(400, { success: false, error: simplifyError(error) });
       }
@@ -1389,7 +1413,7 @@ const SLOT_ACCOUNTS = (process.env.DRIVER_SLOTS_ACCOUNTS || '')
         const day = String(body.day || '').trim() || new Date().toISOString().slice(0, 10);
         sendJson(200, {
           success: true, ...counts, parsed: trucks.length,
-          ...assignBoardFor(accountId, day, body.turnaround),
+          ...assignBoardFor(accountId, day, body.turnaround, peekYard(accountId)),
         });
       } catch (error) {
         sendJson(400, { success: false, error: simplifyError(error) });
@@ -1411,7 +1435,7 @@ const SLOT_ACCOUNTS = (process.env.DRIVER_SLOTS_ACCOUNTS || '')
         if (!driver) return sendJson(400, { success: false, error: 'No driver given' });
         setDriverRestriction(accountId, driver, body.rule);
         const day = String(body.day || '').trim() || new Date().toISOString().slice(0, 10);
-        sendJson(200, { success: true, ...assignBoardFor(accountId, day, body.turnaround) });
+        sendJson(200, { success: true, ...assignBoardFor(accountId, day, body.turnaround, peekYard(accountId)) });
       } catch (error) {
         sendJson(400, { success: false, error: simplifyError(error) });
       }

@@ -381,6 +381,23 @@ const SEVERITY_RANK = { critical: 0, warning: 1, info: 2 };
 //   assignments  { [blockId]: truckNumber }
 //   restrictions { [driver name, lower case]: "ONLY CNG" }
 //   turnaroundMinutes  how long a truck needs between blocks (default 60)
+// ------------------------------------------------- where the truck is right now
+
+// Live Geotab state, when the caller has it: a map of truck number -> entry
+// from yardStatusByTruck(). It is reported on each row and used to break ties
+// when filling, but it never raises an issue on its own. A truck out on the
+// road at two in the afternoon is exactly where it should be for a half past
+// seven block, and warning about that would bury the real conflicts.
+export function yardEntryFor(yard, number) {
+  if (!yard || !number) return null;
+  const raw = truckKey(number);
+  if (yard[raw]) return yard[raw];
+  // yard-status keys trucks by the first run of digits in the Geotab device
+  // name, so "39275A" on the roster still finds device "Truck 39275".
+  const digits = (String(number).match(/\d{3,}/g) || [])[0];
+  return (digits && yard[digits]) || null;
+}
+
 export function planDay({
   blocks = [],
   trucks = [],
@@ -388,6 +405,7 @@ export function planDay({
   restrictions = {},
   day,
   turnaroundMinutes = 60,
+  yard = null,
 } = {}) {
   blocks = withSpans(blocks);
   const roster = new Map();
@@ -532,6 +550,7 @@ export function planDay({
       truckStatus: truck ? truck.status : "",
       truckNotes: truck ? truck.notes : "",
       restriction: restriction ? restriction.text : "",
+      yard: assigned ? yardEntryFor(yard, assigned) : null,
       span: spanLabel(block),
       duration: hoursLabel(block.minutes),
       issues: kinds,
@@ -578,6 +597,8 @@ export function planDay({
       critical: issues.filter((i) => i.severity === "critical").length,
       warnings: issues.filter((i) => i.severity === "warning").length,
       clean: rows.filter((r) => r.severity === "ok").length,
+      atYard: yard ? rows.filter((r) => r.yard && r.yard.state === "yard").length : null,
+      away: yard ? rows.filter((r) => r.yard && r.yard.state === "out").length : null,
     },
   };
 }
@@ -601,6 +622,7 @@ export function suggestAssignments({
   restrictions = {},
   day,
   turnaroundMinutes = 60,
+  yard = null,
 } = {}) {
   blocks = withSpans(blocks);
   const roster = (trucks || [])
@@ -671,8 +693,13 @@ export function suggestAssignments({
     }
     candidates.sort((a, b) => {
       const dom = (t) => (block.domicile && t.domicile && t.domicile.toUpperCase() === block.domicile.toUpperCase() ? 0 : 1);
+      // A truck standing in the yard can be handed over; one that is out on the
+      // road has to get back first. Only a tiebreaker: it never overrides the
+      // domicile or the roster status, and with no Geotab data it does nothing.
+      const here = (t) => (yardEntryFor(yard, t.number) || {}).state === "yard" ? 0 : 1;
       return dom(a) - dom(b) ||
         (a.status === TRUCK_OK ? 0 : 1) - (b.status === TRUCK_OK ? 0 : 1) ||
+        here(a) - here(b) ||
         lastRelease(a) - lastRelease(b) ||
         a.number.localeCompare(b.number, undefined, { numeric: true });
     });
