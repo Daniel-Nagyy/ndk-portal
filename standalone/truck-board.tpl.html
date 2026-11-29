@@ -1,0 +1,773 @@
+<title>Truck Assignment Board</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<style>
+/* Layout: a dispatch sheet. One wide board of blocks, with the pools, rules and
+   warnings in panels beneath it that stack to one column on a phone. */
+:root {
+  --bg: #f4f6f8;
+  --panel: #ffffff;
+  --sunk: #eceff3;
+  --ink: #16202b;
+  --muted: #5d6b7a;
+  --line: #d4dbe3;
+  --line-soft: #e4e9ee;
+  --accent: #15607a;
+  --accent-soft: #e2eef3;
+  --crit: #a8201a;
+  --crit-soft: #fae7e5;
+  --warn: #8a5600;
+  --warn-soft: #fbf0dc;
+  --ok: #1a6141;
+  --ok-soft: #e3f1ea;
+  --sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1419;
+    --panel: #161d25;
+    --sunk: #1d252e;
+    --ink: #e6ecf2;
+    --muted: #93a2b2;
+    --line: #2b3542;
+    --line-soft: #222b35;
+    --accent: #6fbfd8;
+    --accent-soft: #15303b;
+    --crit: #ff8d84;
+    --crit-soft: #3a1b18;
+    --warn: #e3ab52;
+    --warn-soft: #352711;
+    --ok: #6fcf9f;
+    --ok-soft: #14301f;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f1419;
+  --panel: #161d25;
+  --sunk: #1d252e;
+  --ink: #e6ecf2;
+  --muted: #93a2b2;
+  --line: #2b3542;
+  --line-soft: #222b35;
+  --accent: #6fbfd8;
+  --accent-soft: #15303b;
+  --crit: #ff8d84;
+  --crit-soft: #3a1b18;
+  --warn: #e3ab52;
+  --warn-soft: #352711;
+  --ok: #6fcf9f;
+  --ok-soft: #14301f;
+  color-scheme: dark;
+}
+
+body { background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 14px; line-height: 1.45; }
+* { box-sizing: border-box; }
+.wrap {
+  max-width: 1340px; margin: 0 auto;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 48px;
+}
+h1, h2, h3 { font-family: var(--sans); text-wrap: balance; margin: 0; }
+button, select, input, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ----------------------------------------------------------------- top bar */
+.top { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 20; background: var(--panel); border-bottom: 1px solid var(--line); }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 25; background: var(--panel); }
+.top-in {
+  max-width: 1340px; margin: 0 auto; display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: center;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 10px;
+}
+.brand { display: flex; align-items: baseline; gap: 10px; margin-right: auto; }
+.brand strong { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+.brand span { font-size: 12px; color: var(--muted); }
+.field { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.field select, .field input { background: var(--sunk); border: 1px solid var(--line); border-radius: 5px; padding: 5px 7px; color: var(--ink); }
+.field input[type=number] { width: 62px; font-family: var(--mono); }
+
+.btn { background: var(--sunk); border: 1px solid var(--line); border-radius: 5px; padding: 6px 11px; cursor: pointer; font-size: 13px; }
+.btn:hover { border-color: var(--accent); color: var(--accent); }
+.btn-main { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 600; }
+.btn-main:hover { color: var(--panel); filter: brightness(1.1); }
+.btn-ghost { background: none; }
+.btn:disabled { opacity: 0.45; cursor: default; border-color: var(--line); color: var(--muted); }
+
+/* -------------------------------------------------------------- the summary */
+.ribbon { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0 14px; }
+.stat { background: var(--panel); border: 1px solid var(--line-soft); border-radius: 7px; padding: 8px 13px; min-width: 92px; }
+.stat b { display: block; font-family: var(--mono); font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.stat span { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.stat.crit { border-color: var(--crit); background: var(--crit-soft); } .stat.crit b { color: var(--crit); }
+.stat.warn { border-color: var(--warn); background: var(--warn-soft); } .stat.warn b { color: var(--warn); }
+.stat.good b { color: var(--ok); }
+
+.toolrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+.toolrow .grow { flex: 1 1 160px; min-width: 0; }
+.toolrow input[type=search] { width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 6px 9px; }
+.check { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); cursor: pointer; }
+
+/* ---------------------------------------------------------------- the board */
+.board { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.scroll { overflow-x: auto; }
+table.b { table-layout: fixed; width: 100%; min-width: 1000px; border-collapse: collapse; }
+table.b th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 600; padding: 9px 10px; border-bottom: 1px solid var(--line); background: var(--sunk); white-space: nowrap; }
+table.b td { padding: 7px 10px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+table.b tr:last-child td { border-bottom: 0; }
+col.c-block { width: 13%; } col.c-driver { width: 21%; } col.c-truck { width: 16%; }
+col.c-start { width: 11%; } col.c-end { width: 14%; } col.c-type { width: 10%; } col.c-flag { width: 15%; }
+.bid { font-family: var(--mono); font-size: 12px; font-weight: 500; }
+.sev { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: var(--line); }
+.sev.critical { background: var(--crit); } .sev.warning { background: var(--warn); } .sev.ok { background: var(--ok); }
+tr.critical { background: var(--crit-soft); }
+tr.warning td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
+tr.critical td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
+.when { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 13px; white-space: nowrap; }
+.when em { font-style: normal; color: var(--crit); font-weight: 600; }
+.sub { display: block; font-size: 11px; color: var(--muted); font-family: var(--sans); }
+.truck-cell { white-space: nowrap; }
+select.pick { display: inline-block; width: calc(100% - 30px); min-width: 0; vertical-align: middle; background: var(--sunk); border: 1px solid var(--line); border-radius: 5px; padding: 5px 4px; font-family: var(--mono); font-size: 12px; }
+select.pick.empty { color: var(--muted); }
+.lock { display: inline-block; width: 26px; text-align: center; background: none; border: 0; cursor: pointer; font-size: 13px; opacity: 0.35; vertical-align: middle; }
+.lock.on { opacity: 1; }
+.tag { display: inline-block; font-size: 10.5px; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); margin: 1px 3px 1px 0; white-space: nowrap; }
+.tag.critical { border-color: var(--crit); color: var(--crit); background: var(--crit-soft); }
+.tag.warning { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); }
+.tag.rule { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.why { margin: 4px 0 0; padding: 0; list-style: none; font-size: 12px; }
+.why li { color: var(--crit); margin-top: 2px; }
+.why li.warning { color: var(--warn); }
+.empty { padding: 28px 18px; text-align: center; color: var(--muted); }
+
+/* ---------------------------------------------------------------- panels */
+.panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; margin-top: 18px; align-items: start; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+.panel > h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); padding: 10px 13px; border-bottom: 1px solid var(--line-soft); display: flex; gap: 8px; align-items: baseline; }
+.panel > h2 b { font-family: var(--mono); color: var(--ink); font-size: 13px; }
+.panel-in { padding: 12px 13px; display: flex; flex-direction: column; gap: 9px; }
+.panel p { margin: 0; color: var(--muted); font-size: 12.5px; }
+textarea.box { width: 100%; min-height: 92px; background: var(--sunk); border: 1px solid var(--line); border-radius: 6px; padding: 8px; font-family: var(--mono); font-size: 11.5px; resize: vertical; }
+.pool { display: flex; flex-direction: column; gap: 9px; }
+.pool-group > h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--accent); margin-bottom: 3px; }
+.pool-row { display: flex; align-items: center; gap: 7px; padding: 2px 0; }
+.pool-row code { font-family: var(--mono); font-size: 12px; width: 70px; flex: 0 0 auto; }
+.pool-row select { flex: 1 1 auto; min-width: 0; background: var(--sunk); border: 1px solid var(--line); border-radius: 5px; padding: 3px 5px; font-size: 12px; }
+.pool-row select.s-out { color: var(--crit); border-color: var(--crit); }
+.pool-row select.s-ask { color: var(--warn); border-color: var(--warn); }
+.pool-row .yard { font-size: 10.5px; color: var(--muted); width: 30px; flex: 0 0 auto; }
+.rulerow { display: flex; gap: 7px; align-items: center; }
+.rulerow input { flex: 1 1 auto; min-width: 0; background: var(--sunk); border: 1px solid var(--line); border-radius: 5px; padding: 5px 7px; font-size: 12.5px; }
+.rulerow .who { width: 108px; flex: 0 0 auto; font-size: 12.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list { list-style: none; margin: 0; padding: 0; font-size: 12.5px; display: flex; flex-direction: column; gap: 6px; }
+.list li { display: flex; gap: 8px; }
+.list code { font-family: var(--mono); font-size: 12px; }
+.list .when { font-size: 12px; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chips code { font-family: var(--mono); font-size: 11.5px; background: var(--sunk); border: 1px solid var(--line-soft); border-radius: 4px; padding: 1px 5px; }
+.note { font-size: 12px; color: var(--muted); }
+.note.bad { color: var(--crit); }
+.note.good { color: var(--ok); }
+.drop { border: 1.5px dashed var(--line); border-radius: 8px; padding: 18px; text-align: center; background: var(--panel); }
+.drop.over { border-color: var(--accent); background: var(--accent-soft); }
+.hint { font-size: 12px; color: var(--muted); }
+.banner { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: var(--warn-soft); border: 1px solid var(--warn); color: var(--warn); border-radius: 7px; padding: 9px 13px; font-size: 12.5px; margin: 16px 0 0; }
+.banner b { font-weight: 600; }
+.lede { max-width: 66ch; color: var(--muted); font-size: 13px; margin: 14px 0 0; }
+.lede strong { color: var(--ink); }
+@media (max-width: 560px) { .brand span { display: none; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+
+<header class="top">
+  <div class="top-in">
+    <span class="brand"><strong>Truck Assignment</strong><span>Relay blocks, checked against the real span</span></span>
+    <label class="field">Day
+      <select id="day-pick"></select>
+    </label>
+    <label class="field" title="Minimum minutes between one block ending and the next starting on the same truck">Turnaround
+      <input type="number" id="turn" min="0" max="720" step="15">min
+    </label>
+    <button class="btn btn-main" id="do-fill">Fill empty rows</button>
+    <button class="btn" id="do-copy">Copy board</button>
+    <button class="btn btn-ghost" id="do-theme" title="Switch light / dark">◐</button>
+  </div>
+</header>
+
+<div class="wrap">
+  <div id="banner"></div>
+  <div class="ribbon" id="ribbon"></div>
+
+  <div class="toolrow">
+    <span class="grow"><input type="search" id="search" placeholder="Filter by block, driver or truck"></span>
+    <label class="check"><input type="checkbox" id="only-bad"> Only rows with a problem</label>
+    <button class="btn" id="do-clear">Clear this day</button>
+  </div>
+
+  <div class="board scroll" id="board"></div>
+
+  <div class="panels" id="panels"></div>
+
+  <p class="lede" id="foot"></p>
+</div>
+
+<script>
+/* ===================================================================== engine
+   Inlined verbatim from the portal's truck-assign.mjs and trips-import.mjs by
+   standalone/build.mjs. Do not edit here -- edit those and rebuild, so this
+   page and the portal can never read the same CSV differently. */
+/* __ENGINE__ */
+
+/* ======================================================================= state
+
+   Everything lives in this one browser. The CSV never leaves the machine: it is
+   read with FileReader and parsed here, so no dispatch data is uploaded
+   anywhere. That also means the board is per-browser -- Copy backup / Restore
+   moves it to another computer. */
+
+var KEY = "ndk-truck-board-v1";
+var S = {
+  blocks: [], stats: null, roster: [], assign: {}, lock: {}, note: {},
+  rules: {}, turn: 60, day: null, demo: false,
+};
+var UI = { search: "", onlyBad: false, msg: null };
+
+function load() {
+  try {
+    var raw = localStorage.getItem(KEY);
+    if (!raw) return false;
+    var saved = JSON.parse(raw);
+    for (var k in S) if (saved[k] !== undefined) S[k] = saved[k];
+    return !!(S.blocks && S.blocks.length);
+  } catch (err) { return false; }
+}
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (err) { /* private window */ }
+}
+
+/* The first frame should show the tool working rather than an empty shell, so
+   an unseeded board opens on four example blocks -- including a 38-hour Solo2,
+   because that is the case the page exists to catch. Any upload replaces them. */
+function demoData() {
+  var mk = function (id, driver, startAt, endAt, solo, route) {
+    return { blockId: id, drivers: [driver], driverLabel: driver, operatorId: "", carrier: "TJER",
+      domicile: "MGE", solo: solo, tractorSlot: "", relayTractor: "", route: route,
+      startAt: startAt, endAt: endAt, stops: [] };
+  };
+  var d = new Date(); d.setDate(d.getDate() + 1);
+  var day = d.toISOString().slice(0, 10);
+  var d2 = new Date(d); d2.setDate(d2.getDate() + 1);
+  var next = d2.toISOString().slice(0, 10);
+  var d3 = new Date(d); d3.setDate(d3.getDate() + 2);
+  var third = d3.toISOString().slice(0, 10);
+  S.blocks = withSpans([
+    mk("B-EXAMPLE001", "Example Driver A", day + "T07:30", day + "T18:12", "Solo1", "MGE3 → PGA1 → MGE3"),
+    mk("B-EXAMPLE002", "Example Driver B", day + "T11:30", third + "T01:30", "Solo2", "MGE45 → SOUTHEAS_30233 → MGE45"),
+    mk("B-EXAMPLE003", "Example Driver C", day + "T14:30", next + "T02:05", "Solo1", "MGE3 → CLT2 → MGE3"),
+    mk("B-EXAMPLE004", "Mizzie Groce", day + "T19:30", next + "T06:40", "Solo1", "MGE45 → PGA1 → MGE45"),
+  ]);
+  S.roster = [
+    { number: "39275", status: TRUCK_OK, category: "Volvo Diesel", domicile: "MGE", notes: "" },
+    { number: "39530", status: TRUCK_OK, category: "Volvo Diesel", domicile: "MGE", notes: "" },
+    { number: "59168", status: TRUCK_OK, category: "Kenworth Diesel", domicile: "MGE", notes: "" },
+    { number: "122455", status: TRUCK_OK, category: "CNG Daycab", domicile: "CLT", notes: "" },
+    { number: "41002", status: TRUCK_CONFIRM, category: "Sleeper", domicile: "MGE", notes: "Needs oil" },
+    { number: "41110", status: TRUCK_OUT, category: "Sleeper", domicile: "MGE", notes: "In the shop" },
+  ];
+  S.rules = { "mizzie groce": "use only CNG Freightliner or Kenworth trucks. No Volvo trucks. ONLY CNG" };
+  S.assign = {}; S.lock = {}; S.note = {};
+  S.day = day;
+  S.demo = true;
+}
+
+/* ====================================================================== dates */
+
+function allDays() {
+  var seen = {};
+  (S.blocks || []).forEach(function (b) {
+    var d = b.startDate || stampDate(b.startAt);
+    if (d) seen[d] = (seen[d] || 0) + 1;
+  });
+  return Object.keys(seen).sort().map(function (d) { return { day: d, blocks: seen[d] }; });
+}
+function pickDay(days) {
+  if (S.day && days.some(function (d) { return d.day === S.day; })) return S.day;
+  var today = new Date().toISOString().slice(0, 10);
+  var upcoming = days.filter(function (d) { return d.day >= today; })[0];
+  return (upcoming && upcoming.day) || (days.length && days[days.length - 1].day) || today;
+}
+function prettyDay(iso) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+  if (!m) return iso || "";
+  var names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  var dow = names[new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay()];
+  return dow + " " + m[2] + "/" + m[3];
+}
+
+/* ======================================================================= plan */
+
+function plan() {
+  var days = allDays();
+  S.day = pickDay(days);
+  return {
+    days: days,
+    out: planDay({
+      blocks: S.blocks, trucks: S.roster, assignments: S.assign,
+      restrictions: S.rules, day: S.day, turnaroundMinutes: S.turn,
+    }),
+  };
+}
+
+/* ==================================================================== actions */
+
+function readFiles(files) {
+  var list = Array.prototype.slice.call(files || []).filter(function (f) { return /\.csv$/i.test(f.name); });
+  if (!list.length) { UI.msg = { bad: true, text: "That is not a CSV. Export Trips from Relay and drop the .csv here." }; return render(); }
+  var texts = [];
+  var pending = list.length;
+  list.forEach(function (file, i) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      texts[i] = String(reader.result || "");
+      if (--pending) return;
+      var result;
+      try { result = blocksFromTrips(texts); }
+      catch (err) { UI.msg = { bad: true, text: "Could not read that CSV: " + err.message }; return render(); }
+      if (!result.blocks.length) {
+        UI.msg = { bad: true, text: "No blocks in that file. It needs Relay's Trips export, with a Block ID column." };
+        return render();
+      }
+      /* Blocks are replaced wholesale, but assignments are kept: re-uploading a
+         corrected export must not wipe a morning's worth of decisions. */
+      S.blocks = result.blocks;
+      S.stats = result.stats;
+      S.demo = false;
+      S.day = null;
+      UI.msg = { text: result.blocks.length + " blocks read from " + list.length + " file" +
+        (list.length > 1 ? "s" : "") + " — " + result.stats.multiDay + " of them end on a later date." };
+      save(); render();
+    };
+    reader.onerror = function () { UI.msg = { bad: true, text: "Could not open " + file.name + "." }; render(); };
+    reader.readAsText(file);
+  });
+}
+
+function pastePool(text) {
+  var found;
+  try { found = parseTruckPaste(text); }
+  catch (err) { UI.msg = { bad: true, text: "Could not read that pool: " + err.message }; return render(); }
+  if (!found.length) {
+    UI.msg = { bad: true, text: "No trucks found. Paste the pool tables straight from the sheet, truck numbers and statuses together." };
+    return render();
+  }
+  /* Upsert, so pasting a corrected pool updates statuses instead of doubling
+     every truck, and a truck dropped from the paste keeps its place. */
+  var byKey = {};
+  S.roster.forEach(function (t) { byKey[String(t.number).toUpperCase()] = t; });
+  found.forEach(function (t) {
+    var key = String(t.number).toUpperCase();
+    var kept = byKey[key];
+    byKey[key] = { number: t.number, status: t.status, category: t.category || (kept && kept.category) || "",
+      domicile: t.domicile || (kept && kept.domicile) || "", notes: (kept && kept.notes) || "" };
+  });
+  S.roster = Object.keys(byKey).map(function (k) { return byKey[k]; })
+    .sort(function (a, b) { return String(a.category).localeCompare(String(b.category)) ||
+      a.number.localeCompare(b.number, undefined, { numeric: true }); });
+  S.demo = false;
+  UI.msg = { text: found.length + " trucks read into the pool." };
+  save(); render();
+}
+
+function fillDay() {
+  var out = suggestAssignments({
+    blocks: S.blocks, trucks: S.roster, assignments: S.assign,
+    restrictions: S.rules, day: S.day, turnaroundMinutes: S.turn,
+  });
+  for (var id in out.picks) if (!S.lock[id]) S.assign[id] = out.picks[id];
+  if (!out.considered) UI.msg = { text: "Every block on this day already has a truck." };
+  else if (out.unfilled.length) {
+    UI.msg = { bad: true, text: "Filled " + out.filled + " of " + out.considered + ". Left over: " +
+      out.unfilled.map(function (u) { return u.blockId + " (" + u.reason + ")"; }).join("; ") };
+  } else UI.msg = { good: true, text: "Filled all " + out.filled + " empty rows with no conflicts." };
+  save(); render();
+}
+
+function clearDay() {
+  blocksForDay(S.blocks, S.day).forEach(function (b) { if (!S.lock[b.blockId]) delete S.assign[b.blockId]; });
+  UI.msg = { text: "Cleared this day. Locked rows kept their trucks." };
+  save(); render();
+}
+
+function boardTsv(rows) {
+  var lines = [["Block ID", "Driver", "Truck", "Start", "End", "Type", "Flags"].join("\t")];
+  rows.forEach(function (r) {
+    lines.push([r.blockId, r.driverLabel, r.truck || "", r.startTime,
+      r.endTime + (r.spanDays > 0 ? " (+" + r.spanDays + "d)" : ""), r.solo || "",
+      (S.lock[r.blockId] ? "DO NOT SWAP " : "") + (S.note[r.blockId] || "")].join("\t"));
+  });
+  return lines.join("\n");
+}
+
+function copyText(text, what) {
+  var done = function () { UI.msg = { good: true, text: what + " copied — paste it into your sheet." }; render(); };
+  try {
+    navigator.clipboard.writeText(text).then(done, function () { showFallback(text, what); });
+  } catch (err) { showFallback(text, what); }
+}
+/* Clipboard writes are refused in some app views, and the viewer blocks file
+   downloads outright, so the fallback is the text itself, selected and ready
+   for the viewer's own copy. */
+function showFallback(text, what) {
+  UI.msg = { bad: true, text: "This browser would not let the page copy. " + what + " is in the box below — select it and copy." , box: text };
+  render();
+  var box = document.querySelector("[data-fallback]");
+  if (box) { box.focus(); box.select(); }
+}
+
+function restore(text) {
+  var data;
+  try { data = JSON.parse(text); } catch (err) {
+    UI.msg = { bad: true, text: "That is not a backup. Paste the whole block of text that Copy backup gave you." };
+    return render();
+  }
+  if (!data || !Array.isArray(data.blocks)) {
+    UI.msg = { bad: true, text: "That backup has no blocks in it." };
+    return render();
+  }
+  for (var k in S) if (data[k] !== undefined) S[k] = data[k];
+  S.demo = false;
+  UI.msg = { good: true, text: "Restored " + S.blocks.length + " blocks and " + S.roster.length + " trucks." };
+  save(); render();
+}
+
+/* ====================================================================== render */
+
+function esc(value) {
+  return String(value == null ? "" : value)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+var ISSUE_WORDS = {
+  "double-booked": "DOUBLE-BOOKED", "truck-unavailable": "TRUCK OUT", "restriction": "BREAKS RULE",
+  "tight-turn": "TIGHT TURN", "truck-unconfirmed": "UNCONFIRMED", "truck-unknown": "NOT ON POOL",
+  "no-driver": "NO DRIVER", "unassigned": "NO TRUCK",
+};
+
+function truckOptions(row) {
+  var groups = {};
+  S.roster.forEach(function (t) {
+    var g = t.category || "Other";
+    (groups[g] = groups[g] || []).push(t);
+  });
+  var html = '<option value="">— pick a truck —</option>';
+  Object.keys(groups).sort().forEach(function (g) {
+    html += '<option disabled>── ' + esc(g) + ' ──</option>';
+    groups[g].sort(function (a, b) { return a.number.localeCompare(b.number, undefined, { numeric: true }); })
+      .forEach(function (t) {
+        var mark = t.status === TRUCK_OUT ? " ✕" : t.status === TRUCK_CONFIRM ? " ?" : "";
+        html += '<option value="' + esc(t.number) + '"' + (row.truck === t.number ? " selected" : "") + '>' +
+          esc(t.number) + mark + (t.domicile ? " · " + esc(t.domicile) : "") + '</option>';
+      });
+  });
+  /* A truck typed in before the pool was pasted must still show as chosen,
+     rather than silently reverting the row to "pick a truck". */
+  if (row.truck && !S.roster.some(function (t) { return String(t.number).toUpperCase() === row.truck.toUpperCase(); })) {
+    html += '<option value="' + esc(row.truck) + '" selected>' + esc(row.truck) + ' (not on pool)</option>';
+  }
+  return html;
+}
+
+function rowHtml(row, issues) {
+  var mine = issues.filter(function (i) { return i.blockId === row.blockId && i.kind !== "unassigned"; });
+  var locked = !!S.lock[row.blockId];
+  var flags = row.issues.filter(function (k) { return ISSUE_WORDS[k]; }).map(function (k) {
+    return '<span class="tag ' + esc(ISSUE_SEVERITY[k] || "info") + '">' + esc(ISSUE_WORDS[k]) + "</span>";
+  }).join("");
+  if (row.restriction) flags += '<span class="tag rule" title="' + esc(row.restriction) + '">RULE</span>';
+  return '<tr class="' + esc(row.severity) + '">' +
+    '<td><span class="sev ' + esc(row.severity) + '"></span><span class="bid">' + esc(row.blockId) + "</span>" +
+      (row.route ? '<span class="sub">' + esc(row.route) + "</span>" : "") + "</td>" +
+    "<td>" + esc(row.driverLabel) +
+      (row.restriction ? '<span class="sub">' + esc(row.restriction) + "</span>" : "") + "</td>" +
+    '<td class="truck-cell">' +
+      '<select class="pick' + (row.truck ? "" : " empty") + '" data-assign="' + esc(row.blockId) + '"' +
+        (locked ? " disabled" : "") + ' aria-label="Truck for ' + esc(row.blockId) + '">' +
+        truckOptions(row) + "</select>" +
+      '<button class="lock' + (locked ? " on" : "") + '" data-lock="' + esc(row.blockId) +
+        '" title="' + (locked ? "Locked: DO NOT SWAP" : "Lock this truck to this block") + '">' +
+        (locked ? "🔒" : "🔓") + "</button>" +
+      (row.truckNotes ? '<span class="sub">' + esc(row.truckNotes) + "</span>" : "") + "</td>" +
+    '<td class="when">' + esc(row.startTime) + "</td>" +
+    '<td class="when">' + esc(row.endTime) +
+      (row.spanDays > 0 ? " <em>+" + row.spanDays + "d</em>" : "") +
+      '<span class="sub">' + esc(row.duration) + "</span></td>" +
+    "<td>" + esc(row.solo || "—") + (row.domicile ? '<span class="sub">' + esc(row.domicile) + "</span>" : "") + "</td>" +
+    "<td>" + flags +
+      (mine.length ? '<ul class="why">' + mine.map(function (i) {
+        return '<li class="' + esc(i.severity) + '">' + esc(i.message) + "</li>";
+      }).join("") + "</ul>" : "") +
+      (S.note[row.blockId] ? '<span class="sub">' + esc(S.note[row.blockId]) + "</span>" : "") + "</td>" +
+    "</tr>";
+}
+
+function boardHtml(out) {
+  var rows = out.rows;
+  var q = UI.search.trim().toLowerCase();
+  if (q) rows = rows.filter(function (r) {
+    return (r.blockId + " " + r.driverLabel + " " + (r.truck || "")).toLowerCase().indexOf(q) >= 0;
+  });
+  if (UI.onlyBad) rows = rows.filter(function (r) { return r.severity !== "ok"; });
+  if (!rows.length) {
+    return '<p class="empty">' + (out.rows.length
+      ? "No rows match that filter."
+      : "No blocks start on " + esc(prettyDay(out.day)) + ". Pick another day, or upload the Relay export below.") + "</p>";
+  }
+  return '<table class="b"><colgroup>' +
+    '<col class="c-block"><col class="c-driver"><col class="c-truck"><col class="c-start">' +
+    '<col class="c-end"><col class="c-type"><col class="c-flag"></colgroup>' +
+    "<thead><tr><th>Block ID</th><th>Driver</th><th>Truck</th><th>Start</th><th>End</th>" +
+    "<th>Type</th><th>Checks</th></tr></thead><tbody>" +
+    rows.map(function (r) { return rowHtml(r, out.issues); }).join("") +
+    "</tbody></table>";
+}
+
+function ribbonHtml(sum) {
+  var cells = [
+    { n: sum.blocks, label: "Blocks" },
+    { n: sum.assigned, label: "Assigned", cls: sum.assigned === sum.blocks && sum.blocks ? "good" : "" },
+    { n: sum.unassigned, label: "No truck", cls: sum.unassigned ? "warn" : "" },
+    { n: sum.critical, label: "Conflicts", cls: sum.critical ? "crit" : "good" },
+    { n: sum.warnings, label: "Warnings", cls: sum.warnings ? "warn" : "" },
+    { n: sum.multiDay, label: "End next day" },
+    { n: sum.carryIn, label: "Still out" },
+    { n: sum.idleTrucks, label: "Idle trucks" },
+  ];
+  return cells.map(function (c) {
+    return '<div class="stat ' + (c.cls || "") + '"><b>' + c.n + "</b><span>" + c.label + "</span></div>";
+  }).join("");
+}
+
+function poolPanel() {
+  var groups = {};
+  S.roster.forEach(function (t) { (groups[t.category || "Other"] = groups[t.category || "Other"] || []).push(t); });
+  var body = Object.keys(groups).sort().map(function (g) {
+    return '<div class="pool-group"><h3>' + esc(g) + "</h3>" +
+      groups[g].sort(function (a, b) { return a.number.localeCompare(b.number, undefined, { numeric: true }); })
+        .map(function (t) {
+          var cls = t.status === TRUCK_OUT ? "s-out" : t.status === TRUCK_CONFIRM ? "s-ask" : "";
+          return '<div class="pool-row"><code>' + esc(t.number) + "</code>" +
+            '<select class="' + cls + '" data-status="' + esc(t.number) + '" aria-label="Status for truck ' + esc(t.number) + '">' +
+            TRUCK_STATUSES.map(function (s) {
+              return '<option' + (t.status === s ? " selected" : "") + ">" + esc(s) + "</option>";
+            }).join("") + "</select>" +
+            '<span class="yard">' + esc(t.domicile || "") + "</span></div>";
+        }).join("") + "</div>";
+  }).join("");
+  return '<section class="panel"><h2>Truck pool <b>' + S.roster.length + '</b></h2><div class="panel-in">' +
+    (S.roster.length ? '<div class="pool">' + body + "</div>" : "<p>No trucks yet. Paste your pool tables below.</p>") +
+    '<textarea class="box" id="pool-box" placeholder="Paste the pool straight from your sheet — all four tables side by side, headings included."></textarea>' +
+    '<div><button class="btn btn-main" id="do-pool">Read pasted pool</button> ' +
+    '<button class="btn" id="do-pool-clear">Empty the pool</button></div>' +
+    '<p class="hint">Statuses you change here are used by Fill empty rows straight away.</p>' +
+    "</div></section>";
+}
+
+function rulesPanel(out) {
+  var drivers = {};
+  out.rows.concat(out.carryIn).forEach(function (r) {
+    (r.drivers || []).forEach(function (d) { drivers[d] = true; });
+  });
+  Object.keys(S.rules).forEach(function (k) { drivers[k] = true; });
+  var names = Object.keys(drivers).sort();
+  var rows = names.map(function (name) {
+    var key = name.toLowerCase();
+    return '<div class="rulerow"><span class="who" title="' + esc(name) + '">' + esc(name) + "</span>" +
+      '<input data-rule="' + esc(key) + '" value="' + esc(S.rules[key] || "") +
+      '" placeholder="e.g. ONLY CNG. No Volvo trucks." aria-label="Rule for ' + esc(name) + '"></div>';
+  }).join("");
+  return '<section class="panel"><h2>Driver rules <b>' +
+    Object.keys(S.rules).filter(function (k) { return S.rules[k]; }).length + '</b></h2><div class="panel-in">' +
+    '<p>Write the rule the way the office writes it. CNG, diesel, sleeper, day cab, Volvo, Freightliner, ' +
+    "Kenworth and International are understood, and “no” or “only” in front of one is honoured.</p>" +
+    (rows || "<p>No drivers on the board yet.</p>") + "</div></section>";
+}
+
+function carryPanel(out) {
+  return '<section class="panel"><h2>Still out from before <b>' + out.carryIn.length + '</b></h2><div class="panel-in">' +
+    (out.carryIn.length
+      ? '<p>These blocks started earlier and have not finished, so their trucks are not free this morning.</p>' +
+        '<ul class="list">' + out.carryIn.map(function (b) {
+          return "<li><code>" + esc(b.truck || "—") + "</code><span>" + esc(b.driverLabel) +
+            '<span class="sub">' + esc(b.blockId) + " · back " + esc(b.endTime) + " on " + esc(b.endDate) + "</span></span></li>";
+        }).join("") + "</ul>"
+      : "<p>Nothing is carrying over into this day.</p>") + "</div></section>";
+}
+
+function idlePanel(out) {
+  return '<section class="panel"><h2>Idle all day <b>' + out.idle.length + '</b></h2><div class="panel-in">' +
+    (out.idle.length
+      ? '<div class="chips">' + out.idle.map(function (t) {
+          return "<code title=\"" + esc(t.category || "") + (t.status !== TRUCK_OK ? " — " + esc(t.status) : "") +
+            '">' + esc(t.number) + (t.status === TRUCK_OUT ? " ✕" : t.status === TRUCK_CONFIRM ? " ?" : "") + "</code>";
+        }).join("") + "</div>"
+      : "<p>Every truck in the pool is working this day.</p>") + "</div></section>";
+}
+
+function dataPanel() {
+  return '<section class="panel"><h2>Data</h2><div class="panel-in">' +
+    '<div class="drop" id="drop"><p><strong>Drop the Relay Trips CSV here</strong></p>' +
+    '<p class="hint">or <label style="text-decoration:underline;cursor:pointer">choose a file' +
+    '<input type="file" id="file" accept=".csv,text/csv" multiple hidden></label>. ' +
+    "Several exports at once are fine. The file is read in this browser and never uploaded.</p></div>" +
+    (S.stats ? '<p class="hint">' + S.stats.blocks + " blocks, " + S.stats.dates.length + " days, " +
+      S.stats.multiDay + " ending on a later date" + (S.stats.noDriver ? ", " + S.stats.noDriver + " with no driver" : "") +
+      ".</p>" : "") +
+    '<div><button class="btn" id="do-backup">Copy backup</button> ' +
+    '<button class="btn" id="do-restore">Restore from backup</button></div>' +
+    '<p class="hint">The board lives in this browser only. Copy the backup to move it to another computer, ' +
+    "or to keep a copy of the day.</p>" +
+    (UI.msg && UI.msg.box ? '<textarea class="box" data-fallback readonly>' + esc(UI.msg.box) + "</textarea>" : "") +
+    '<textarea class="box" id="restore-box" placeholder="Paste a backup here, then press Restore from backup." hidden></textarea>' +
+    "</div></section>";
+}
+
+function render() {
+  var state = plan();
+  var out = state.out;
+
+  var pick = document.getElementById("day-pick");
+  pick.innerHTML = state.days.length
+    ? state.days.map(function (d) {
+        return '<option value="' + esc(d.day) + '"' + (d.day === S.day ? " selected" : "") + ">" +
+          esc(prettyDay(d.day)) + " · " + d.blocks + "</option>";
+      }).join("")
+    : '<option value="">no blocks yet</option>';
+  document.getElementById("turn").value = S.turn;
+  document.getElementById("search").value = UI.search;
+  document.getElementById("only-bad").checked = UI.onlyBad;
+  document.getElementById("do-fill").disabled = !S.roster.length || !out.rows.length;
+
+  var banner = "";
+  if (S.demo) {
+    banner += '<div class="banner"><b>Example data.</b> These four blocks and six trucks are made up, ' +
+      "so you can see how the checks read. Drop your Relay export in the Data panel to replace them.</div>";
+  }
+  if (UI.msg) {
+    banner += '<div class="banner" style="' +
+      (UI.msg.bad ? "background:var(--crit-soft);border-color:var(--crit);color:var(--crit)"
+        : UI.msg.good ? "background:var(--ok-soft);border-color:var(--ok);color:var(--ok)" : "") +
+      '">' + esc(UI.msg.text) + "</div>";
+  }
+  document.getElementById("banner").innerHTML = banner;
+  document.getElementById("ribbon").innerHTML = ribbonHtml(out.summary);
+  document.getElementById("board").innerHTML = boardHtml(out);
+  document.getElementById("panels").innerHTML =
+    dataPanel() + poolPanel() + carryPanel(out) + idlePanel(out) + rulesPanel(out);
+  document.getElementById("foot").innerHTML =
+    "A block is not a day. <strong>" + out.summary.multiDay + " of the " + out.summary.blocks +
+    " blocks starting " + esc(prettyDay(out.day)) + " end on a later date</strong>, so a truck given to one of them " +
+    "is not free the next morning. Every time on this page is a real date and time, and a truck is held " +
+    "for the block's whole span plus " + esc(hoursLabel(S.turn)) + " of turnaround.";
+}
+
+/* ====================================================================== wiring */
+
+document.addEventListener("click", function (ev) {
+  var el = ev.target.closest("[data-lock], #do-fill, #do-clear, #do-copy, #do-pool, #do-pool-clear, " +
+    "#do-backup, #do-restore, #do-theme");
+  if (!el) return;
+  if (el.dataset && el.dataset.lock) {
+    var id = el.dataset.lock;
+    if (S.lock[id]) delete S.lock[id]; else S.lock[id] = true;
+    UI.msg = null; save(); return render();
+  }
+  switch (el.id) {
+    case "do-fill": UI.msg = null; return fillDay();
+    case "do-clear": return clearDay();
+    case "do-copy": return copyText(boardTsv(plan().out.rows), "The board");
+    case "do-pool": {
+      var box = document.getElementById("pool-box");
+      var text = box && box.value.trim();
+      if (!text) { UI.msg = { bad: true, text: "Paste the pool into the box first." }; return render(); }
+      return pastePool(text);
+    }
+    case "do-pool-clear": S.roster = []; UI.msg = { text: "Pool emptied." }; save(); return render();
+    case "do-backup": return copyText(JSON.stringify(S), "The backup");
+    case "do-restore": {
+      var rbox = document.getElementById("restore-box");
+      if (!rbox) return;
+      if (rbox.hidden) { rbox.hidden = false; rbox.focus(); UI.msg = { text: "Paste the backup, then press Restore from backup again." }; return render(); }
+      if (!rbox.value.trim()) { UI.msg = { bad: true, text: "Paste the backup text into the box first." }; return render(); }
+      return restore(rbox.value);
+    }
+    case "do-theme": {
+      var root = document.documentElement;
+      var dark = root.getAttribute("data-theme") === "dark" ||
+        (!root.getAttribute("data-theme") && matchMedia("(prefers-color-scheme: dark)").matches);
+      root.setAttribute("data-theme", dark ? "light" : "dark");
+      return;
+    }
+  }
+});
+
+/* Changes on the board and in the panels. `change` is enough for a select or a
+   checkbox; the text boxes are read from the DOM when their button is pressed,
+   because a textarea only fires `change` on blur. */
+document.addEventListener("change", function (ev) {
+  var t = ev.target;
+  if (t.dataset && t.dataset.assign) {
+    var id = t.dataset.assign;
+    if (t.value) S.assign[id] = t.value; else delete S.assign[id];
+    UI.msg = null; save(); return render();
+  }
+  if (t.dataset && t.dataset.status) {
+    var number = t.dataset.status;
+    S.roster.forEach(function (truck) { if (truck.number === number) truck.status = t.value; });
+    UI.msg = null; save(); return render();
+  }
+  if (t.dataset && t.dataset.rule !== undefined && t.dataset.rule !== null && t.hasAttribute("data-rule")) {
+    var key = t.dataset.rule;
+    if (t.value.trim()) S.rules[key] = t.value.trim(); else delete S.rules[key];
+    UI.msg = null; save(); return render();
+  }
+  if (t.id === "day-pick") { S.day = t.value; UI.msg = null; save(); return render(); }
+  if (t.id === "turn") {
+    S.turn = Math.min(720, Math.max(0, Math.round(Number(t.value) || 0)));
+    UI.msg = null; save(); return render();
+  }
+  if (t.id === "only-bad") { UI.onlyBad = t.checked; return render(); }
+  if (t.id === "file") { UI.msg = null; return readFiles(t.files); }
+});
+
+document.addEventListener("input", function (ev) {
+  if (ev.target.id !== "search") return;
+  UI.search = ev.target.value;
+  document.getElementById("board").innerHTML = boardHtml(plan().out);
+});
+
+document.addEventListener("dragover", function (ev) {
+  if (!ev.dataTransfer || Array.prototype.indexOf.call(ev.dataTransfer.types || [], "Files") < 0) return;
+  ev.preventDefault();
+  var drop = document.getElementById("drop");
+  if (drop) drop.classList.add("over");
+});
+document.addEventListener("dragleave", function () {
+  var drop = document.getElementById("drop");
+  if (drop) drop.classList.remove("over");
+});
+document.addEventListener("drop", function (ev) {
+  if (!ev.dataTransfer || !ev.dataTransfer.files || !ev.dataTransfer.files.length) return;
+  ev.preventDefault();
+  var drop = document.getElementById("drop");
+  if (drop) drop.classList.remove("over");
+  UI.msg = null;
+  readFiles(ev.dataTransfer.files);
+});
+
+if (!load()) demoData();
+render();
+</script>
