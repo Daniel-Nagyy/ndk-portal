@@ -143,6 +143,26 @@ select.pick.empty { color: var(--muted); }
 .why li.warning { color: var(--warn); }
 .empty { padding: 28px 18px; text-align: center; color: var(--muted); }
 
+/* Where the truck is standing, under its dropdown. Quieter than the issue
+   flags on purpose: this is context, not a problem to solve, and it must not
+   compete with DOUBLE-BOOKED for attention. */
+.ta-yard { display: block; margin-top: 3px; font-size: 11px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ta-yard::before { content: "\25CF  "; }
+.ta-yard--yard { color: var(--ok); }
+.ta-yard--out { color: var(--muted); }
+.ta-yard--stale, .ta-yard--nofix { color: var(--warn); }
+.ta-yard--stale::before, .ta-yard--nofix::before { content: "\25CB  "; }
+
+.ta-yard-line {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px 14px;
+  width: 100%; margin-top: 2px; padding: 7px 12px;
+  background: var(--panel); border: 1px solid var(--line-soft); border-radius: 7px;
+  font-size: 12.5px; color: var(--muted);
+}
+.ta-yard-line b { color: var(--ink); font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.ta-yard-line .btn { margin-left: auto; padding: 3px 9px; font-size: 12px; }
+@media (max-width: 560px) { .ta-yard-line .btn { margin-left: 0; } }
+
 /* ---------------------------------------------------------------- panels */
 .panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; margin-top: 18px; align-items: start; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
@@ -231,7 +251,7 @@ textarea.box { width: 100%; min-height: 92px; background: var(--sunk); border: 1
 var KEY = "ndk-truck-board-v1";
 var S = {
   blocks: [], stats: null, roster: [], assign: {}, lock: {}, note: {},
-  rules: {}, turn: 60, day: null, demo: false,
+  rules: {}, turn: 60, day: null, demo: false, yard: null,
 };
 var UI = { search: "", onlyBad: false, msg: null, pasteCsv: false };
 
@@ -279,6 +299,19 @@ function demoData() {
   ];
   S.rules = { "mizzie groce": "use only CNG Freightliner or Kenworth trucks. No Volvo trucks. ONLY CNG" };
   S.assign = {}; S.lock = {}; S.note = {};
+  S.yard = {
+    asOf: new Date().toISOString(),
+    zones: ["MGE", "CLT"],
+    counts: { yard: 3, out: 2, stale: 1, nofix: 0 },
+    byTruck: {
+      39275: { state: "yard", zone: "MGE", ageMinutes: 4 },
+      39530: { state: "out", zone: "", ageMinutes: 6 },
+      59168: { state: "yard", zone: "MGE", ageMinutes: 2 },
+      122455: { state: "yard", zone: "CLT", ageMinutes: 11 },
+      41002: { state: "stale", zone: "", ageMinutes: 263 },
+      41110: { state: "out", zone: "", ageMinutes: 9 },
+    },
+  };
   S.day = day;
   S.demo = true;
 }
@@ -317,6 +350,7 @@ function plan() {
     out: planDay({
       blocks: S.blocks, trucks: S.roster, assignments: S.assign,
       restrictions: S.rules, day: S.day, turnaroundMinutes: S.turn,
+      yard: S.yard ? S.yard.byTruck : null,
     }),
   };
 }
@@ -396,6 +430,7 @@ function fillDay() {
   var out = suggestAssignments({
     blocks: S.blocks, trucks: S.roster, assignments: S.assign,
     restrictions: S.rules, day: S.day, turnaroundMinutes: S.turn,
+    yard: S.yard ? S.yard.byTruck : null,
   });
   for (var id in out.picks) if (!S.lock[id]) S.assign[id] = out.picks[id];
   if (!out.considered) UI.msg = { text: "Every block on this day already has a truck." };
@@ -410,6 +445,89 @@ function clearDay() {
   blocksForDay(S.blocks, S.day).forEach(function (b) { if (!S.lock[b.blockId]) delete S.assign[b.blockId]; });
   UI.msg = { text: "Cleared this day. Locked rows kept their trucks." };
   save(); render();
+}
+
+/* ------------------------------------------------- where the trucks are now
+
+   This page cannot call Geotab: its sandbox blocks every outbound request, and
+   credentials in a page shared by link are credentials anyone with the link can
+   read. So standalone/yard-snapshot.mjs does the login on your own machine and
+   writes yard-status.json, and the board reads that -- a snapshot, as fresh as
+   the last run, which is why every reading is stamped with its age. */
+
+function loadYard(text, source) {
+  var data;
+  try { data = typeof text === "string" ? JSON.parse(text) : text; }
+  catch (err) {
+    UI.msg = { bad: true, text: "That is not a yard snapshot. Run node standalone/yard-snapshot.mjs and load the file it writes." };
+    return render();
+  }
+  if (!data || !data.byTruck || typeof data.byTruck !== "object") {
+    UI.msg = { bad: true, text: "That file has no truck positions in it." };
+    return render();
+  }
+  S.yard = {
+    asOf: data.asOf || null,
+    zones: data.zones || [],
+    counts: data.counts || null,
+    byTruck: data.byTruck,
+  };
+  var n = Object.keys(data.byTruck).length;
+  UI.msg = { good: true, text: n + " truck positions loaded" + (source ? " from " + source : "") + "." };
+  save(); render();
+}
+
+/* A snapshot published beside the page loads on its own, so whoever opens the
+   link sees positions without being told to do anything. Missing is the normal
+   case and must stay silent -- the board works perfectly well without it. */
+function tryPublishedYard() {
+  if (S.yard) return;
+  try {
+    fetch("yard-status.json", { cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data || !data.byTruck || S.yard) return;
+        S.yard = { asOf: data.asOf || null, zones: data.zones || [], counts: data.counts || null, byTruck: data.byTruck };
+        save(); render();
+      })
+      .catch(function () { /* no snapshot published: normal */ });
+  } catch (err) { /* fetch unavailable */ }
+}
+
+function yardFor(truck) {
+  return S.yard ? yardEntryFor(S.yard.byTruck, truck) : null;
+}
+
+function yardAge(minutes) {
+  if (minutes == null) return "";
+  if (minutes < 60) return minutes + "m";
+  var h = Math.floor(minutes / 60), m = minutes % 60;
+  return m ? h + "h " + m + "m" : h + "h";
+}
+
+/* Reported, never warned about. A truck out on the road at two in the afternoon
+   is exactly where it should be for a half past seven block, and flagging that
+   would bury the overlaps this board exists to catch. */
+function yardBadge(entry) {
+  if (!entry) return "";
+  var label = entry.state === "yard" ? (entry.zone || "at the yard")
+    : entry.state === "out" ? "on the road"
+    : entry.state === "stale" ? "no fix " + yardAge(entry.ageMinutes)
+    : "no position";
+  var title = entry.state === "yard" ? "In the yard on the last Geotab fix"
+    : entry.state === "out" ? "Geotab had it outside every yard zone"
+    : "Geotab had no recent position, so where this truck is standing is unknown";
+  return '<span class="ta-yard ta-yard--' + esc(entry.state) + '" title="' + esc(title) + '">' +
+    esc(label) + "</span>";
+}
+
+/* How old the snapshot is, in words. Positions that are two hours stale are
+   worth having and worth doubting, and the board should say which it is. */
+function yardAgeLine() {
+  if (!S.yard || !S.yard.asOf) return "";
+  var mins = Math.max(0, Math.round((Date.now() - Date.parse(S.yard.asOf)) / 60000));
+  if (!isFinite(mins)) return "";
+  return mins < 2 ? "just now" : yardAge(mins) + " ago";
 }
 
 function boardTsv(rows) {
@@ -511,6 +629,7 @@ function rowHtml(row, issues) {
       '<button class="lock' + (locked ? " on" : "") + '" data-lock="' + esc(row.blockId) +
         '" title="' + (locked ? "Locked: DO NOT SWAP" : "Lock this truck to this block") + '">' +
         (locked ? "🔒" : "🔓") + "</button>" +
+      yardBadge(row.yard) +
       (row.truckNotes ? '<span class="sub">' + esc(row.truckNotes) + "</span>" : "") + "</td>" +
     '<td class="when">' + esc(row.startTime) + "</td>" +
     '<td class="when">' + esc(row.endTime) +
@@ -544,6 +663,17 @@ function boardHtml(out) {
     "<th>Type</th><th>Checks</th></tr></thead><tbody>" +
     rows.map(function (r) { return rowHtml(r, out.issues); }).join("") +
     "</tbody></table>";
+}
+
+function yardLineHtml() {
+  if (!S.yard) return "";
+  var c = S.yard.counts || {};
+  var away = (c.stale || 0) + (c.nofix || 0);
+  return '<div class="ta-yard-line"><span><b>' + (c.yard || 0) + "</b> in the yard · <b>" +
+    (c.out || 0) + "</b> on the road · <b>" + away + "</b> no recent fix</span>" +
+    "<span>Geotab read " + esc(yardAgeLine()) +
+    (S.yard.zones && S.yard.zones.length ? " · " + esc(S.yard.zones.join(", ")) : "") + "</span>" +
+    '<button class="btn btn-ghost" id="do-yard-clear">Clear</button></div>';
 }
 
 function ribbonHtml(sum) {
@@ -628,6 +758,23 @@ function idlePanel(out) {
       : "<p>Every truck in the pool is working this day.</p>") + "</div></section>";
 }
 
+function yardPanel() {
+  return '<section class="panel"><h2>Where the trucks are <b>' +
+    (S.yard ? Object.keys(S.yard.byTruck).length : 0) + "</b></h2><div class=\"panel-in\">" +
+    (S.yard
+      ? "<p>Positions read from Geotab " + esc(yardAgeLine()) +
+        (S.yard.zones && S.yard.zones.length ? ", yards " + esc(S.yard.zones.join(", ")) : "") +
+        ". Load a newer snapshot any time — it replaces this one.</p>"
+      : "<p>This page cannot call Geotab itself: its sandbox blocks outbound requests, and " +
+        "credentials in a shared page are credentials anyone with the link can read. Run the " +
+        "snapshot on your own machine instead, then load the file it writes.</p>") +
+    '<p class="hint"><code>node standalone/yard-snapshot.mjs</code></p>' +
+    '<p><input type="file" id="yard-file" accept=".json,application/json"></p>' +
+    '<textarea class="box" id="yard-box" placeholder="…or paste the contents of yard-status.json here."></textarea>' +
+    '<button class="btn btn-main" id="do-yard">Load pasted snapshot</button>' +
+    "</div></section>";
+}
+
 function dataPanel() {
   /* The file input is a real, visible control rather than one hidden behind a
      styled label: this page runs in a sandboxed frame, and the synthetic click
@@ -684,10 +831,10 @@ function render() {
       '">' + esc(UI.msg.text) + "</div>";
   }
   document.getElementById("banner").innerHTML = banner;
-  document.getElementById("ribbon").innerHTML = ribbonHtml(out.summary);
+  document.getElementById("ribbon").innerHTML = ribbonHtml(out.summary) + yardLineHtml();
   document.getElementById("board").innerHTML = boardHtml(out);
   document.getElementById("panels").innerHTML =
-    dataPanel() + poolPanel() + carryPanel(out) + idlePanel(out) + rulesPanel(out);
+    dataPanel() + yardPanel() + poolPanel() + carryPanel(out) + idlePanel(out) + rulesPanel(out);
   document.getElementById("foot").innerHTML =
     "A block is not a day. <strong>" + out.summary.multiDay + " of the " + out.summary.blocks +
     " blocks starting " + esc(prettyDay(out.day)) + " end on a later date</strong>, so a truck given to one of them " +
@@ -699,7 +846,7 @@ function render() {
 
 document.addEventListener("click", function (ev) {
   var el = ev.target.closest("[data-lock], #do-fill, #do-clear, #do-copy, #do-pool, #do-pool-clear, " +
-    "#do-backup, #do-restore, #do-theme, #do-csv");
+    "#do-backup, #do-restore, #do-theme, #do-csv, #do-yard, #do-yard-clear");
   if (!el) return;
   if (el.dataset && el.dataset.lock) {
     var id = el.dataset.lock;
@@ -723,6 +870,13 @@ document.addEventListener("click", function (ev) {
       UI.pasteCsv = true;
       return ingest([raw], "paste");
     }
+    case "do-yard": {
+      var ybox = document.getElementById("yard-box");
+      var ytext = ybox && ybox.value.trim();
+      if (!ytext) { UI.msg = { bad: true, text: "Paste the snapshot into the box first." }; return render(); }
+      return loadYard(ytext, "the paste");
+    }
+    case "do-yard-clear": S.yard = null; UI.msg = { text: "Positions cleared." }; save(); return render();
     case "do-pool-clear": S.roster = []; UI.msg = { text: "Pool emptied." }; save(); return render();
     case "do-backup": return copyText(JSON.stringify(S), "The backup");
     case "do-restore": {
@@ -769,6 +923,14 @@ document.addEventListener("change", function (ev) {
   }
   if (t.id === "only-bad") { UI.onlyBad = t.checked; return render(); }
   if (t.id === "file") { UI.msg = null; return readFiles(t.files); }
+  if (t.id === "yard-file") {
+    var yf = t.files && t.files[0];
+    if (!yf) return;
+    var yr = new FileReader();
+    yr.onload = function () { loadYard(String(yr.result || ""), yf.name); };
+    yr.onerror = function () { UI.msg = { bad: true, text: "Could not open " + yf.name + "." }; render(); };
+    return yr.readAsText(yf);
+  }
 });
 
 document.addEventListener("input", function (ev) {
@@ -798,4 +960,5 @@ document.addEventListener("drop", function (ev) {
 
 if (!load()) demoData();
 render();
+tryPublishedYard();
 </script>
