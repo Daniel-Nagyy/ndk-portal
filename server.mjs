@@ -40,6 +40,7 @@ import {
   classifyAlert, kindLabel, kindGroup, ALERT_KINDS, MUTED_KINDS, kindPriority, compareAlerts,
 } from './alert-kinds.mjs';
 import { startHosEngine } from './hos-engine.mjs';
+import { startYardWatch } from './yard-watch.mjs';
 import { coverageForRows } from './hos-coverage.mjs';
 import { readinessForAccount } from './readiness-cache.mjs';
 import { startTourWatch } from './tour-watch.mjs';
@@ -2015,11 +2016,96 @@ if (url.pathname === '/api/netradyne/debug' && req.method === 'GET') {
   })();
   return;
 }
+  // ----------------------------------------------- the board, without a login
+  //
+  // The assignment board served at an unguessable path, so the office can open
+  // it on a phone with no account. It is the same page that is published as a
+  // standalone file, and it reads yard-status.json next to itself -- which the
+  // yard watch rewrites every few minutes -- so positions keep themselves
+  // current with nothing to run.
+  //
+  // The link IS the credential. Only these two files answer under it, nothing
+  // here reaches the database or the API, and the path never appears in a
+  // referrer or an index. Treat it as a password: anyone holding it sees the
+  // day's blocks and drivers. Rotate it by changing BOARD_PUBLIC_TOKEN.
+  const boardToken = (process.env.BOARD_PUBLIC_TOKEN || "").trim();
+  if (boardToken && url.pathname.startsWith("/board/")) {
+    const rest = url.pathname.slice("/board/".length);
+    const slash = rest.indexOf("/");
+    const given = slash < 0 ? rest : rest.slice(0, slash);
+    const tail = slash < 0 ? "" : rest.slice(slash + 1);
+
+    // Constant-time, and only after the lengths match -- comparing buffers of
+    // different lengths throws rather than returning false.
+    const a = Buffer.from(given);
+    const b = Buffer.from(boardToken);
+    const okToken = a.length === b.length && timingSafeEqual(a, b);
+
+    if (!okToken) {
+      res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Not found");
+      return;
+    }
+
+    // Without the trailing slash the page's own "yard-status.json" would
+    // resolve one level too high, so send the browser to the real path.
+    if (slash < 0) {
+      res.writeHead(302, { location: `/board/${given}/` });
+      res.end();
+      return;
+    }
+
+    const files = {
+      "": ["standalone/truck-board.html", "text/html; charset=utf-8"],
+      "yard-status.json": ["standalone/yard-status.json", "application/json; charset=utf-8"],
+    };
+    const entry = files[tail];
+    const onDisk = entry && join(root, entry[0]);
+    if (!entry || !existsSync(onDisk)) {
+      res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+      res.end(tail === "yard-status.json"
+        ? "No yard reading yet. The portal writes one a few minutes after it starts."
+        : "Not found");
+      return;
+    }
+
+    res.writeHead(200, {
+      "content-type": entry[1],
+      // Keep it out of search engines and shared caches, and stop the secret
+      // path leaking to any site the page links to.
+      "x-robots-tag": "noindex, nofollow",
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+    });
+    createReadStream(onDisk).pipe(res);
+    return;
+  }
+
+
   const requested = url.pathname === "/" ? "/index.html" : decodeURIComponent(url.pathname);
   const safePath = normalize(requested).replace(/^(\.\.[/\\])+/g, "");
   const filePath = join(root, safePath);
 
-  if (!filePath.startsWith(root) || !existsSync(filePath) || !statSync(filePath).isFile()) {
+  // Only the front end's own files leave this directory.
+  //
+  // This used to serve anything that existed under the project root, to anyone,
+  // with no session: GET /.env returned the Geotab and Netradyne passwords,
+  // /ndk-portal.db the whole database, and /localhost+2-key.pem the TLS private
+  // key. Deny by default instead, and name what may go out.
+  //
+  //   - any dot-segment (".env", ".git/config") never goes out
+  //   - only the extensions a browser actually asks this app for
+  //   - .json is excluded outright: the front end fetches none of it over
+  //     static, while push-subscriptions.json and package.json both sit here
+  const SERVABLE = new Set([".html", ".css", ".js", ".webmanifest", ".png", ".jpg", ".jpeg", ".svg", ".ico"]);
+  const segments = safePath.split(/[/\\]/).filter(Boolean);
+  const hidden = segments.some((part) => part.startsWith("."));
+  // Server-side code is .mjs and so is already out; this also keeps a stray
+  // .js helper inside a source folder from going out with the front end.
+  const inCode = segments.length > 1 && ["node_modules", "scripts", "netradyne", "data"].includes(segments[0]);
+
+  if (hidden || inCode || !SERVABLE.has(extname(filePath).toLowerCase())
+      || !filePath.startsWith(root) || !existsSync(filePath) || !statSync(filePath).isFile()) {
     res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
     res.end("Not found");
     return;
@@ -2049,6 +2135,7 @@ server.listen(port, "0.0.0.0", () => {
 
   // Per-account HOS alert engine (Geotab → push + Telegram, 60 & 30 min thresholds).
   startHosEngine();
+  startYardWatch();
 
   // Per-account tour watch (off duty when scheduled; stopped outside a site).
   startTourWatch();
