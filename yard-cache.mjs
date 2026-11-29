@@ -14,6 +14,28 @@ import { getZones, getVehiclePositions, simplifyError } from "./geotab.mjs";
 import { isYardZone } from "./yard.mjs";
 import { yardStatusByTruck } from "./yard-status.mjs";
 
+// Yards this fleet actually uses, when their Geotab names do not say so.
+//
+// isYardZone() recognises a zone called "Home yard", but a real yard is just as
+// often its site code -- "CLT41", "ATL40" -- which no pattern can tell from a
+// customer's warehouse. So the fleet names its own, and may give each one the
+// word the office uses for it, which is what the board shows:
+//
+//   YARD_ZONES="Home yard=MGE, CLT41=CLT"
+//
+// The part before "=" is the Geotab zone name, matched exactly but ignoring
+// case and outside spacing. The part after is optional and is only a label.
+export function parseYardZones(raw = process.env.YARD_ZONES || "") {
+  const byName = new Map();
+  for (const piece of String(raw).split(",")) {
+    const [name, label] = piece.split("=");
+    const key = String(name || "").trim().toLowerCase();
+    if (!key) continue;
+    byName.set(key, String(label || "").trim());
+  }
+  return byName;
+}
+
 const TTL_MS = Number(process.env.YARD_CACHE_TTL_MS || 90_000);
 const STALE_MS = Number(process.env.YARD_STALE_MS || 20 * 60_000);
 
@@ -54,12 +76,22 @@ export async function yardForAccount(accountId, { force = false } = {}) {
         getVehiclePositions(creds.geotab),
       ]);
 
-      const zones = zonesAll.filter((z) => isYardZone(z));
+      // A zone counts if it looks like a yard, or if this fleet named it one.
+      // The fleet's own label replaces the Geotab name on the board, so a
+      // dispatcher reads "at CLT", not "at CLT41".
+      const named = parseYardZones();
+      const zones = zonesAll
+        .filter((z) => named.has(String(z?.name || "").trim().toLowerCase()) || isYardZone(z))
+        .map((z) => {
+          const label = named.get(String(z?.name || "").trim().toLowerCase());
+          return label ? { ...z, name: label } : z;
+        });
       if (!zones.length) {
         return {
           ok: false,
-          error: "No Geotab zone looks like a yard. Name one with “yard”, “domicile” or "
-            + "“terminal” in it, or set its zone type to Home.",
+          error: "No Geotab zone looks like a yard. Either name one with \u201cyard\u201d, \u201cdomicile\u201d "
+            + "or \u201cterminal\u201d in it, set its zone type to Home, or list the ones you use in "
+            + "YARD_ZONES (for example: YARD_ZONES=\"Home yard=MGE, CLT41=CLT\").",
           zonesSeen: zonesAll.map((z) => z.name || "(unnamed)"),
         };
       }

@@ -4,6 +4,7 @@ import {
   yardStatusByTruck, yardLabel, YARD_IN, YARD_OUT, YARD_STALE, YARD_NOFIX,
 } from "./yard-status.mjs";
 import { planDay, suggestAssignments, yardEntryFor, TRUCK_OK } from "./truck-assign.mjs";
+import { parseYardZones } from "./yard-cache.mjs";
 
 const NOW = Date.parse("2026-11-29T14:00:00Z");
 const ago = (minutes) => new Date(NOW - minutes * 60000).toISOString();
@@ -159,6 +160,39 @@ const yard = {
 {
   const a = suggestAssignments({ blocks, trucks, assignments: {}, day: "2026-11-29" });
   assert.equal(a.picks["B-1"], "39275", "lowest number first, as before");
+}
+
+// ------------------------------------------ yards this fleet names for itself
+
+// "Home yard" is recognised on its name, but "CLT41" is just a site code --
+// indistinguishable from a customer's warehouse -- so the fleet lists it, and
+// gives both the word the office actually uses.
+{
+  const named = parseYardZones('Home yard=MGE, CLT41=CLT');
+  assert.equal(named.get("home yard"), "MGE");
+  assert.equal(named.get("clt41"), "CLT");
+  assert.equal(named.size, 2);
+
+  // Case and spacing in the Geotab name must not matter.
+  assert.equal(parseYardZones("  CLT41 = CLT  ").get("clt41"), "CLT");
+  // A name on its own is still a yard, just with no relabelling.
+  assert.equal(parseYardZones("CLT41").get("clt41"), "");
+  // Nothing configured is not an empty yard list by accident.
+  assert.equal(parseYardZones("").size, 0);
+  assert.equal(parseYardZones(" , ,").size, 0);
+}
+
+// The label, not the Geotab name, is what the board ends up showing.
+{
+  const CLT = { ...YARD, name: "CLT" };
+  const out = yardStatusByTruck({
+    devices: [device("d1", "Truck 39275")],
+    statuses: [at("d1", 33.70, -84.40)],
+    zones: [CLT],
+    now: NOW,
+  });
+  assert.equal(out.byTruck["39275"].zone, "CLT");
+  assert.equal(yardLabel(out.byTruck["39275"]), "at CLT");
 }
 
 console.log("test-yard-status.mjs — all passed");
