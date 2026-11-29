@@ -15,6 +15,7 @@
     'owner-overview': '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>',
     'netradyne-dashboard': '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>',
     'owner-issues': '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+    'truck-assign': '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2h6v3H9z"/><path d="M15 3.5h2a2 2 0 0 1 2 2V20a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5.5a2 2 0 0 1 2-2h2"/><path d="M8.5 13.5l2.5 2.5 4.5-5"/></svg>',
     'truck-tracker': '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>',
     'my-shifts': '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>',
     takeover: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>',
@@ -1650,6 +1651,222 @@ setInterval(() => { if (session) refreshAllData(false); }, 90000);
       slotLoading = false;
       render();
     }
+  }
+
+
+  // ---------- Truck Assignment ----------
+  //
+  // Upload the Relay Trips export, put a truck on every block, and have the
+  // overlap checked against each truck's other work. The checking is all
+  // server-side (truck-assign.mjs); this holds the board it sends back.
+  //
+  // The point the page exists to make: a block is not a day. Relay has Solo2
+  // blocks that run 38 hours, and a truck on one of those is not free the next
+  // morning however the clock times read.
+  let taBoard = null;          // the whole server reply for the chosen day
+  let taDay = "";              // "" = let the server pick the first day with blocks
+  let taTurnaround = 60;       // minutes a truck needs between blocks
+  let taLoading = false;
+  let taBusy = "";             // which button is mid-flight
+  let taNote = null;           // { ok, text } banner under the toolbar
+  let taLoadedOnce = false;
+  let taSearch = "";
+  let taOnlyProblems = false;
+  let taPanel = "";            // "trucks" | "rules" | "idle" | "carry" | ""
+  let taPaste = "";
+
+  const taRoster = () => (taBoard && taBoard.roster) || [];
+  const taRows = () => (taBoard && taBoard.rows) || [];
+
+  // Rows after the search box and the "only problems" switch.
+  function taVisibleRows() {
+    const needle = taSearch.trim().toLowerCase();
+    return taRows().filter((row) => {
+      if (taOnlyProblems && row.severity === "ok") return false;
+      if (!needle) return true;
+      return [row.blockId, row.driverLabel, row.truck, row.solo, row.domicile, row.route]
+        .some((v) => String(v || "").toLowerCase().includes(needle));
+    });
+  }
+
+  async function taCall(path, body, { label } = {}) {
+    taBusy = label || path;
+    render();
+    try {
+      const res = await fetch(path, {
+        method: body ? "POST" : "GET",
+        credentials: "same-origin",
+        headers: body ? { "Content-Type": "application/json" } : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const data = await res.json();
+      if (res.status === 403) {
+        taNote = { ok: false, text: "Truck Assignment is not enabled for this account." };
+        return null;
+      }
+      if (!data.success) {
+        taNote = { ok: false, text: data.error || "That did not work." };
+        // A failed call may still carry a board (a rejected paste, say), so the
+        // page is never left blank by an error.
+        if (data.rows) taBoard = data;
+        return data;
+      }
+      taBoard = data;
+      taDay = data.day || taDay;
+      taTurnaround = data.turnaroundMinutes != null ? data.turnaroundMinutes : taTurnaround;
+      return data;
+    } catch (e) {
+      taNote = { ok: false, text: "Could not reach the server." };
+      return null;
+    } finally {
+      taBusy = "";
+      taLoading = false;
+      render();
+    }
+  }
+
+  async function loadTruckAssignBoard() {
+    taLoading = !taBoard;
+    const params = new URLSearchParams();
+    if (taDay) params.set("day", taDay);
+    params.set("turnaround", String(taTurnaround));
+    await taCall(`/api/truck-assign/board?${params}`, null, { label: "board" });
+  }
+
+  // The FileList is copied before anything re-renders: reading it afterwards
+  // finds the list already emptied.
+  async function taUploadCsvs(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    taBusy = "upload";
+    taNote = null;
+    render();
+    try {
+      const payload = [];
+      for (const file of files) payload.push({ name: file.name, text: await file.text() });
+      const data = await taCall("/api/truck-assign/upload", {
+        files: payload, day: taDay || undefined, turnaround: taTurnaround,
+      }, { label: "upload" });
+      if (data && data.success) {
+        const st = data.stats || {};
+        const multi = st.multiDay
+          ? ` ${st.multiDay} run past midnight — those trucks are not free the next morning.`
+          : "";
+        taNote = {
+          ok: true,
+          text: `Read ${st.blocks} block${st.blocks === 1 ? "" : "s"} from `
+            + `${files.length} file${files.length === 1 ? "" : "s"}`
+            + `${st.first ? `, ${st.first} to ${st.last}` : ""}.${multi}`,
+        };
+      }
+    } catch (e) {
+      taNote = { ok: false, text: "Could not read those files." };
+      taBusy = "";
+      render();
+    }
+  }
+
+  async function taAssign(blockId, truck, extra = {}) {
+    await taCall("/api/truck-assign/assign", {
+      blockId, truck, day: taDay, turnaround: taTurnaround, ...extra,
+    }, { label: `assign:${blockId}` });
+  }
+
+  async function taSuggest() {
+    taNote = null;
+    const data = await taCall("/api/truck-assign/suggest", {
+      day: taDay, turnaround: taTurnaround,
+    }, { label: "suggest" });
+    if (data && data.success) {
+      const left = (data.unfilled || []).length;
+      taNote = {
+        ok: left === 0,
+        text: `Filled ${data.filled} empty row${data.filled === 1 ? "" : "s"}.`
+          + (left
+            ? ` ${left} could not be filled: ${data.unfilled.slice(0, 3).map((u) => `${u.blockId} (${u.reason})`).join("; ")}`
+              + `${left > 3 ? ` and ${left - 3} more` : ""}.`
+            : " Nothing already assigned was touched."),
+      };
+    }
+  }
+
+  async function taClearDay() {
+    if (!window.confirm(`Remove every truck from ${taDay}? Other days are not affected.`)) return;
+    taNote = null;
+    const data = await taCall("/api/truck-assign/clear", {
+      day: taDay, turnaround: taTurnaround,
+    }, { label: "clear" });
+    if (data && data.success) taNote = { ok: true, text: `Cleared ${data.cleared} assignment${data.cleared === 1 ? "" : "s"}.` };
+  }
+
+  async function taPasteRoster() {
+    // Read the box itself rather than trusting the change event. A textarea
+    // only fires `change` on blur, so a paste followed by a keyboard submit --
+    // or anything that re-renders first -- would otherwise send an empty
+    // string and report "paste the truck pool first" over a full box.
+    const box = document.querySelector("[data-ta-paste]");
+    if (box && box.value.trim()) taPaste = box.value;
+    if (!taPaste.trim()) { taNote = { ok: false, text: "Paste the truck pool first." }; render(); return; }
+    taNote = null;
+    const data = await taCall("/api/truck-assign/trucks", {
+      paste: taPaste, day: taDay, turnaround: taTurnaround,
+    }, { label: "paste" });
+    if (data && data.success) {
+      taPaste = "";
+      taNote = {
+        ok: true,
+        text: `${data.added} truck${data.added === 1 ? "" : "s"} added, ${data.updated} updated.`,
+      };
+    }
+  }
+
+  async function taSetRestriction(driver, rule) {
+    await taCall("/api/truck-assign/restriction", {
+      driver, rule, day: taDay, turnaround: taTurnaround,
+    }, { label: `rule:${driver}` });
+  }
+
+  // The whole day as text, for pasting back into the office sheet or a chat.
+  function taCopyBoard() {
+    const rows = taVisibleRows();
+    if (!rows.length) { showToast("Nothing to copy"); return; }
+    const lines = [
+      `Truck assignment — ${taDay}`,
+      "Block ID\tDriver\tTruck\tStart\tEnd\tHours\tType\tFlags",
+      ...rows.map((r) => [
+        r.blockId, r.driverLabel, r.truck || "—",
+        r.startTime, r.endTime + (r.spanDays > 0 ? ` (+${r.spanDays}d)` : ""),
+        r.duration, r.solo || "",
+        r.issues.map((k) => taIssueLabel(k)).join(", "),
+      ].join("\t")),
+    ];
+    const problems = (taBoard && taBoard.issues) || [];
+    if (problems.length) {
+      lines.push("", "Problems:");
+      for (const i of problems) lines.push(`${i.severity.toUpperCase()}  ${i.blockId || ""}  ${i.message}`);
+    }
+    navigator.clipboard.writeText(lines.join("\n"))
+      .then(() => showToast(`Copied ${rows.length} row${rows.length === 1 ? "" : "s"}`))
+      .catch(() => showToast("Could not copy"));
+  }
+
+  const TA_ISSUE_LABELS = {
+    "double-booked": "Double-booked",
+    "truck-unavailable": "Truck unavailable",
+    restriction: "Wrong truck for driver",
+    "tight-turn": "Tight turnaround",
+    "truck-unconfirmed": "Needs confirmation",
+    "truck-unknown": "Not on roster",
+    "no-driver": "No driver",
+    unassigned: "No truck",
+  };
+  const taIssueLabel = (kind) => TA_ISSUE_LABELS[kind] || kind;
+
+  // Dispatchers, managers and superadmins. The server enforces this as well;
+  // this only keeps the page out of the menu.
+  function canSeeTruckAssign(user) {
+    if (!user) return false;
+    return ["dispatcher", "manager", "superadmin"].includes(user.serverRole || user.role);
   }
 
   async function loadDownTrucks() {
@@ -3935,6 +4152,7 @@ function renderTopbar(user) {
         { id: "users", label: "Users", icon: "users" },
         { id: "clients", label: "Clients", icon: "clients" },
         { id: "announcements", label: "Announcements", icon: "announcements" },
+        ...(canSeeTruckAssign(getCurrentUser()) ? [{ id: "truck-assign", label: "Truck Assignment", icon: "truck-assign" }] : []),
         ...shared,
       ];
     }
@@ -3959,6 +4177,7 @@ function renderTopbar(user) {
       { id: "drivers", label: "Drivers", icon: "drivers" },
       ...(canSeeDriverSlots(getCurrentUser()) ? [{ id: "driver-slots", label: "Driver Slots", icon: "drivers" }] : []),
       { id: "truck-tracker", label: "Truck Tracker", icon: "truck-tracker" },
+      ...(canSeeTruckAssign(getCurrentUser()) ? [{ id: "truck-assign", label: "Truck Assignment", icon: "truck-assign" }] : []),
       ...shared,
     ];
   }
@@ -4006,6 +4225,7 @@ function renderTopbar(user) {
     if (currentView === "owner-overview") return renderOwnerOverview(user);
     if (currentView === "owner-team") return renderOwnerTeam(user);
     if (currentView === "owner-issues") return renderOwnerIssues(user);
+    if (currentView === "truck-assign") return renderTruckAssign(user);
     if (currentView === "truck-tracker") return renderTruckTracker(user);
     if (currentView === "settings") return renderSettings(user);
     return renderAdminDashboard(user);
@@ -6231,6 +6451,374 @@ ${lowFuelLine}
     return applySearch(rows, ["truckNumber", "make", "vin", "license", "owner", "issue", "woNumber", "status"]);
   }
 
+
+  function renderTruckAssign(user) {
+    if (!taLoadedOnce) {
+      taLoadedOnce = true;
+      window.setTimeout(loadTruckAssignBoard, 0);
+    }
+    const board = taBoard;
+    const summary = (board && board.summary) || {};
+    const days = (board && board.days) || [];
+    const roster = taRoster();
+    const busy = (label) => taBusy === label;
+
+    const header = `
+      <div class="section-title">
+        <div>
+          <h2>Truck Assignment</h2>
+          <p>Upload the Relay Trips export, put a truck on every block, and have every
+             overlap checked against the truck's other work.</p>
+        </div>
+        <div class="actions-row">
+          <label class="btn btn-secondary ${busy("upload") ? "is-busy" : ""}">
+            ${busy("upload") ? "Reading…" : "Upload Trips CSV"}
+            <input type="file" accept=".csv,text/csv" multiple hidden data-ta-upload ${busy("upload") ? "disabled" : ""} />
+          </label>
+          ${taRows().length ? `<button class="btn btn-secondary" type="button" data-action="ta-copy">Copy day</button>` : ""}
+        </div>
+      </div>`;
+
+    if (taLoading && !board) {
+      return `${header}<div class="panel"><div class="panel-body"><div class="empty-state"><strong>Loading…</strong></div></div></div>`;
+    }
+
+    // Nothing uploaded yet: say what to upload and what it will do, rather than
+    // showing an empty table.
+    if (!days.length) {
+      return `
+        ${header}
+        ${taNote ? taNoteHtml() : ""}
+        <div class="panel">
+          <div class="panel-body">
+            <div class="empty-state ta-empty">
+              <div class="ta-empty-icon">🚛</div>
+              <strong>No blocks loaded yet</strong>
+              <p>In Relay, export <em>Trips</em> for the days you are planning, then upload the CSV above.
+                 Every block's driver, start and end comes from the file — you only choose the trucks.</p>
+              <p class="ta-empty-note">The end time is the one that matters: Relay has Solo2 blocks that run
+                 38 hours, so a truck on one of those is still out the next day. Each row shows the real span,
+                 and a truck given to two overlapping blocks is flagged.</p>
+            </div>
+          </div>
+        </div>
+        ${taRosterPanel(roster)}`;
+    }
+
+    const problems = (board && board.issues) || [];
+    const critical = problems.filter((i) => i.severity === "critical");
+    const warnings = problems.filter((i) => i.severity === "warning");
+
+    const stat = (value, label, tone) =>
+      `<div class="ta-stat ${tone ? `ta-stat--${tone}` : ""}"><strong>${value}</strong><span>${escapeHtml(label)}</span></div>`;
+
+    const toolbar = `
+      <div class="recap-toolbar ta-toolbar">
+        <label class="field compact-field">
+          <span class="field-label">Day</span>
+          <select class="table-control" data-ta-day>
+            ${days.map((d) => `<option value="${escapeHtml(d.day)}" ${d.day === taDay ? "selected" : ""}>${escapeHtml(d.day)} · ${d.blocks} block${d.blocks === 1 ? "" : "s"}</option>`).join("")}
+          </select>
+        </label>
+        <label class="field compact-field" title="How long a truck needs between two blocks to fuel, inspect and get back out.">
+          <span class="field-label">Turnaround</span>
+          <select class="table-control" data-ta-turnaround>
+            ${[0, 15, 30, 45, 60, 90, 120, 180].map((m) => `<option value="${m}" ${m === taTurnaround ? "selected" : ""}>${m} min</option>`).join("")}
+          </select>
+        </label>
+        <label class="field compact-field" style="flex:1;min-width:150px">
+          <span class="field-label">🔎 Search</span>
+          <input class="table-control" type="search" data-ta-search placeholder="Block, driver, truck…" value="${escapeHtml(taSearch)}" />
+        </label>
+        <label class="field compact-field ta-switch">
+          <span class="field-label">&nbsp;</span>
+          <span><input type="checkbox" data-ta-problems ${taOnlyProblems ? "checked" : ""} /> Only problems</span>
+        </label>
+        <div class="actions-row ta-toolbar-actions">
+          <button class="btn btn-primary" type="button" data-action="ta-suggest" ${busy("suggest") ? "disabled" : ""}>
+            ${busy("suggest") ? "Filling…" : "Fill empty rows"}
+          </button>
+          <button class="btn btn-secondary" type="button" data-action="ta-clear" ${busy("clear") ? "disabled" : ""}>Clear day</button>
+        </div>
+      </div>`;
+
+    const stats = `
+      <div class="ta-stats">
+        ${stat(summary.blocks || 0, "blocks")}
+        ${stat(summary.assigned || 0, "assigned", summary.assigned === summary.blocks ? "good" : "")}
+        ${stat(summary.unassigned || 0, "no truck", summary.unassigned ? "warn" : "good")}
+        ${stat(critical.length, "conflicts", critical.length ? "bad" : "good")}
+        ${stat(warnings.length, "warnings", warnings.length ? "warn" : "good")}
+        ${stat(summary.multiDay || 0, "run past midnight", summary.multiDay ? "info" : "")}
+        ${stat(summary.carryIn || 0, "trucks still out", summary.carryIn ? "info" : "")}
+        ${stat(summary.idleTrucks || 0, "trucks idle")}
+      </div>`;
+
+    // The conflicts, spelled out. This is the reason for the page, so it sits
+    // above the table rather than being something to go looking for.
+    const problemList = problems.length ? `
+      <div class="panel ta-problems ${critical.length ? "ta-problems--bad" : "ta-problems--warn"}">
+        <div class="panel-header">
+          <div>
+            <h3>${critical.length ? `${critical.length} conflict${critical.length === 1 ? "" : "s"}` : "Worth a look"}</h3>
+            <p>${critical.length ? "These will not work as planned." : "Nothing broken, but check these."}</p>
+          </div>
+        </div>
+        <div class="panel-body">
+          <ul class="ta-problem-list">
+            ${problems.slice(0, 40).map((i) => `
+              <li class="ta-problem ta-problem--${i.severity}">
+                <span class="ta-problem-tag">${escapeHtml(taIssueLabel(i.kind))}</span>
+                <span class="ta-problem-block">${escapeHtml(i.blockId || "")}</span>
+                <span class="ta-problem-text">${escapeHtml(i.message)}</span>
+              </li>`).join("")}
+          </ul>
+          ${problems.length > 40 ? `<p class="ta-muted">and ${problems.length - 40} more.</p>` : ""}
+        </div>
+      </div>` : `
+      <div class="panel ta-problems ta-problems--good">
+        <div class="panel-body"><div class="ta-allclear">✓ Every block has a truck, and no truck is in two places at once.</div></div>
+      </div>`;
+
+    const rows = taVisibleRows();
+    const truckOptions = (selected) => {
+      const known = roster.map((t) => t.number);
+      // A truck already typed in but no longer on the roster still has to be
+      // selectable, or opening the dropdown would silently change it.
+      const extra = selected && !known.includes(selected) ? [selected] : [];
+      return [...extra, ...known].map((number) => {
+        const truck = roster.find((t) => t.number === number);
+        const label = truck
+          ? `${number}${truck.status && truck.status !== "Good to use" ? ` · ${truck.status}` : ""}${truck.category ? ` · ${truck.category}` : ""}`
+          : `${number} (not on roster)`;
+        return `<option value="${escapeHtml(number)}" ${number === selected ? "selected" : ""}>${escapeHtml(label)}</option>`;
+      }).join("");
+    };
+
+    const table = `
+      <div class="panel">
+        <div class="panel-header">
+          <div><h3>${escapeHtml(taDay)}</h3><p>${rows.length} shown of ${taRows().length}.</p></div>
+          <span class="pill ${critical.length ? "red" : "blue"}">${summary.assigned || 0}/${summary.blocks || 0} assigned</span>
+        </div>
+        <div class="panel-body">
+          ${rows.length ? `
+          <div class="table-wrap">
+            <table class="recap-table ta-table">
+              <thead>
+                <tr>
+                  <th>Block ID</th>
+                  <th>Driver</th>
+                  <th>Truck</th>
+                  <th>Start</th>
+                  <th>End</th>
+                  <th>Out for</th>
+                  <th>Type</th>
+                  <th>Flags</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${rows.map((r) => `
+                  <tr class="ta-row ta-row--${r.severity}">
+                    <td class="ta-block">
+                      <span class="ta-block-id">${escapeHtml(r.blockId)}</span>
+                      ${r.route ? `<span class="ta-route">${escapeHtml(r.route)}</span>` : ""}
+                    </td>
+                    <td>
+                      ${escapeHtml(r.driverLabel)}
+                      ${r.restriction ? `<span class="ta-rule" title="${escapeHtml(r.restriction)}">${escapeHtml(r.restriction)}</span>` : ""}
+                    </td>
+                    <td class="ta-truck-cell">
+                      <select class="table-control ta-truck" data-ta-truck="${escapeHtml(r.blockId)}" ${busy(`assign:${r.blockId}`) ? "disabled" : ""}>
+                        <option value="">— none —</option>
+                        ${truckOptions(r.truck)}
+                      </select>
+                      <button class="ta-lock ${r.locked ? "is-on" : ""}" type="button"
+                              data-action="ta-lock" data-block="${escapeHtml(r.blockId)}"
+                              title="${r.locked ? "Marked DO NOT SWAP" : "Mark DO NOT SWAP"}">${r.locked ? "🔒" : "🔓"}</button>
+                    </td>
+                    <td class="ta-time">${escapeHtml(r.startTime)}</td>
+                    <td class="ta-time">
+                      ${escapeHtml(r.endTime)}
+                      ${r.spanDays > 0 ? `<span class="ta-rollover" title="Ends on ${escapeHtml(r.endDate)} — the truck is not free before then">+${r.spanDays}d</span>` : ""}
+                    </td>
+                    <td class="ta-dur ${r.minutes > 24 * 60 ? "ta-dur--long" : ""}">${escapeHtml(r.duration)}</td>
+                    <td>${escapeHtml(r.solo || "")}${r.domicile ? `<span class="ta-dom">${escapeHtml(r.domicile)}</span>` : ""}</td>
+                    <td class="ta-flags">
+                      ${r.issues.filter((k) => k !== "unassigned").map((k) => `<span class="ta-flag ta-flag--${k}">${escapeHtml(taIssueLabel(k))}</span>`).join("")}
+                      ${r.severity === "ok" ? `<span class="ta-flag ta-flag--ok">OK</span>` : ""}
+                    </td>
+                  </tr>`).join("")}
+              </tbody>
+            </table>
+          </div>` : `<div class="empty-state"><strong>Nothing matches</strong><p>Clear the search or the "only problems" switch.</p></div>`}
+        </div>
+      </div>`;
+
+    const tab = (key, label, count) =>
+      `<button class="ta-tab ${taPanel === key ? "is-on" : ""}" type="button" data-action="ta-panel" data-panel="${key}">
+        ${escapeHtml(label)}${count != null ? ` <span class="ta-tab-count">${count}</span>` : ""}
+      </button>`;
+
+    const panels = `
+      <div class="ta-tabs">
+        ${tab("trucks", "Truck pool", roster.length)}
+        ${tab("idle", "Idle today", (board.idle || []).length)}
+        ${tab("carry", "Still out from earlier", (board.carryIn || []).length)}
+        ${tab("rules", "Driver rules", (board.restrictions || []).length)}
+      </div>
+      ${taPanel === "trucks" ? taRosterPanel(roster) : ""}
+      ${taPanel === "idle" ? taIdlePanel(board.idle || []) : ""}
+      ${taPanel === "carry" ? taCarryPanel(board.carryIn || []) : ""}
+      ${taPanel === "rules" ? taRulesPanel(board) : ""}`;
+
+    return `
+      ${header}
+      ${taNote ? taNoteHtml() : ""}
+      ${toolbar}
+      ${stats}
+      ${problemList}
+      ${table}
+      ${panels}`;
+  }
+
+  function taNoteHtml() {
+    return `<div class="ta-note ${taNote.ok ? "ta-note--ok" : "ta-note--bad"}">
+      <span>${escapeHtml(taNote.text)}</span>
+      <button class="ta-note-x" type="button" data-action="ta-note-dismiss" aria-label="Dismiss">×</button>
+    </div>`;
+  }
+
+  function taRosterPanel(roster) {
+    const byStatus = {};
+    for (const t of roster) byStatus[t.status || "—"] = (byStatus[t.status || "—"] || 0) + 1;
+    return `
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h3>Truck pool</h3>
+            <p>${roster.length ? Object.entries(byStatus).map(([s, n]) => `${n} ${s}`).join(" · ") : "Nothing in the pool yet."}</p>
+          </div>
+        </div>
+        <div class="panel-body">
+          <p class="ta-muted">Paste the truck tables straight from your sheet — the headings become the
+             categories, and the status next to each number is read as-is. Pasting again refreshes the
+             statuses instead of adding duplicates.</p>
+          <textarea class="table-control ta-paste" rows="5" data-ta-paste
+            placeholder="Volvo Diesel Trucks&#9;&#9;CNG Daycab Trucks&#10;Truck #&#9;Status&#9;&#9;Truck #&#9;Status&#10;39275&#9;Unavailable&#9;&#9;520118&#9;Needs confirmation">${escapeHtml(taPaste)}</textarea>
+          <div class="actions-row">
+            <button class="btn btn-primary" type="button" data-action="ta-paste-save" ${taBusy === "paste" ? "disabled" : ""}>
+              ${taBusy === "paste" ? "Reading…" : "Add to pool"}
+            </button>
+          </div>
+          ${roster.length ? `
+          <div class="table-wrap">
+            <table class="recap-table ta-roster-table">
+              <thead><tr><th>Truck #</th><th>Status</th><th>Category</th><th>Yard</th><th>Note</th></tr></thead>
+              <tbody>
+                ${roster.map((t) => `
+                  <tr>
+                    <td><strong>${escapeHtml(t.number)}</strong></td>
+                    <td><span class="ta-status ta-status--${(t.status || "").toLowerCase().replace(/[^a-z]+/g, "-")}">${escapeHtml(t.status || "—")}</span></td>
+                    <td>${escapeHtml(t.category || "—")}</td>
+                    <td>${escapeHtml(t.domicile || "—")}</td>
+                    <td class="ta-muted">${escapeHtml(t.notes || "")}</td>
+                  </tr>`).join("")}
+              </tbody>
+            </table>
+          </div>
+          <p class="ta-muted">Statuses are shared with Truck Tracker, so marking a truck down there takes
+             effect here too.</p>` : ""}
+        </div>
+      </div>`;
+  }
+
+  function taIdlePanel(idle) {
+    return `
+      <div class="panel">
+        <div class="panel-header">
+          <div><h3>Idle today</h3><p>${idle.length} truck${idle.length === 1 ? "" : "s"} with no block on ${escapeHtml(taDay)}.</p></div>
+        </div>
+        <div class="panel-body">
+          ${idle.length
+            ? `<div class="ta-chips">${idle.map((t) => `<span class="ta-chip ta-chip--${(t.status || "").toLowerCase().replace(/[^a-z]+/g, "-")}">${escapeHtml(t.number)}${t.category ? ` · ${escapeHtml(t.category)}` : ""}</span>`).join("")}</div>`
+            : `<div class="empty-state"><strong>Every truck is working</strong><p>Nothing in the pool is standing still today.</p></div>`}
+        </div>
+      </div>`;
+  }
+
+  function taCarryPanel(carryIn) {
+    return `
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h3>Still out from earlier</h3>
+            <p>Blocks that started before ${escapeHtml(taDay)} and have not finished. Their trucks are not available.</p>
+          </div>
+        </div>
+        <div class="panel-body">
+          ${carryIn.length ? `
+          <div class="table-wrap">
+            <table class="recap-table">
+              <thead><tr><th>Block ID</th><th>Driver</th><th>Truck</th><th>Started</th><th>Frees up</th><th>Out for</th></tr></thead>
+              <tbody>
+                ${carryIn.map((b) => `
+                  <tr>
+                    <td>${escapeHtml(b.blockId)}</td>
+                    <td>${escapeHtml(b.driverLabel)}</td>
+                    <td>${b.truck ? `<strong>${escapeHtml(b.truck)}</strong>` : `<span class="ta-muted">none</span>`}</td>
+                    <td>${escapeHtml(b.startDate)} ${escapeHtml(b.startTime)}</td>
+                    <td>${escapeHtml(b.endDate)} ${escapeHtml(b.endTime)}</td>
+                    <td>${escapeHtml(b.duration)}</td>
+                  </tr>`).join("")}
+              </tbody>
+            </table>
+          </div>` : `<div class="empty-state"><strong>Nothing carried over</strong><p>Every earlier block had finished before ${escapeHtml(taDay)} began.</p></div>`}
+        </div>
+      </div>`;
+  }
+
+  function taRulesPanel(board) {
+    const rules = board.restrictions || [];
+    const drivers = board.drivers || [];
+    return `
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h3>Driver rules</h3>
+            <p>Which trucks a driver may take. Set once — it is applied to every upload and respected
+               when the empty rows are filled.</p>
+          </div>
+        </div>
+        <div class="panel-body">
+          <p class="ta-muted">Write it the way you say it: <em>ONLY CNG. No Volvo trucks.</em> or <em>Sleeper only</em>.
+             It is matched against each truck's category, make and fuel.</p>
+          <div class="ta-rule-add">
+            <select class="table-control" data-ta-rule-driver>
+              <option value="">Choose a driver…</option>
+              ${drivers.map((d) => `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`).join("")}
+            </select>
+            <input class="table-control" type="text" data-ta-rule-text placeholder="ONLY CNG. No Volvo trucks." />
+            <button class="btn btn-primary" type="button" data-action="ta-rule-save">Save rule</button>
+          </div>
+          ${rules.length ? `
+          <div class="table-wrap">
+            <table class="recap-table">
+              <thead><tr><th>Driver</th><th>Rule</th><th></th></tr></thead>
+              <tbody>
+                ${rules.map((r) => `
+                  <tr>
+                    <td>${escapeHtml(r.driver)}</td>
+                    <td>${escapeHtml(r.rule)}</td>
+                    <td><button class="btn btn-secondary btn-sm" type="button" data-action="ta-rule-remove" data-driver="${escapeHtml(r.driver)}">Remove</button></td>
+                  </tr>`).join("")}
+              </tbody>
+            </table>
+          </div>` : `<p class="ta-muted">No rules set.</p>`}
+        </div>
+      </div>`;
+  }
+
   function renderTruckTracker(user) {
     const editable = canEditTrucks(user);
     const trucks = visibleTrucks();
@@ -7451,6 +8039,37 @@ if (recapToggle) {
     if (!action) return;
     const user = getCurrentUser();
     switch (action.dataset.action) {
+      case "ta-suggest": { taSuggest(); return; }
+      case "ta-clear": { taClearDay(); return; }
+      case "ta-copy": { taCopyBoard(); return; }
+      case "ta-paste-save": { taPasteRoster(); return; }
+      case "ta-note-dismiss": { taNote = null; render(); return; }
+      case "ta-panel": {
+        const next = action.dataset.panel || "";
+        taPanel = taPanel === next ? "" : next;
+        render();
+        return;
+      }
+      case "ta-lock": {
+        const blockId = action.dataset.block;
+        const row = taRows().find((r) => r.blockId === blockId);
+        if (!row) return;
+        // The truck is sent back unchanged: this toggles only the lock.
+        taAssign(blockId, row.truck, { locked: !row.locked, note: row.locked ? "" : "DO NOT SWAP" });
+        return;
+      }
+      case "ta-rule-save": {
+        const driverSelect = document.querySelector("[data-ta-rule-driver]");
+        const textInput = document.querySelector("[data-ta-rule-text]");
+        const driver = driverSelect && driverSelect.value;
+        if (!driver) { taNote = { ok: false, text: "Choose a driver first." }; render(); return; }
+        taSetRestriction(driver, (textInput && textInput.value) || "");
+        return;
+      }
+      case "ta-rule-remove": {
+        taSetRestriction(action.dataset.driver, "");
+        return;
+      }
       case "logout": {
         fetch("/api/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
         const loggedOutId = session?.userId;
@@ -7725,6 +8344,58 @@ case "hos-close-filters":
       // importSlotCsvs copies the FileList before anything re-renders; reading
       // it afterwards would find the list already emptied.
       importSlotCsvs(slotUpload.files);
+      return;
+    }
+
+
+    // ---------- Truck Assignment ----------
+    const taUpload = event.target.closest("[data-ta-upload]");
+    if (taUpload) {
+      // taUploadCsvs copies the FileList before anything re-renders; reading it
+      // afterwards would find the list already emptied.
+      taUploadCsvs(taUpload.files);
+      return;
+    }
+
+    const taDaySelect = event.target.closest("[data-ta-day]");
+    if (taDaySelect) {
+      taDay = taDaySelect.value;
+      taNote = null;
+      loadTruckAssignBoard();
+      return;
+    }
+
+    const taTurn = event.target.closest("[data-ta-turnaround]");
+    if (taTurn) {
+      taTurnaround = Number(taTurn.value);
+      loadTruckAssignBoard();
+      return;
+    }
+
+    const taSearchBox = event.target.closest("[data-ta-search]");
+    if (taSearchBox) {
+      taSearch = taSearchBox.value;
+      render();
+      return;
+    }
+
+    const taProblems = event.target.closest("[data-ta-problems]");
+    if (taProblems) {
+      taOnlyProblems = taProblems.checked;
+      render();
+      return;
+    }
+
+    const taTruckSelect = event.target.closest("[data-ta-truck]");
+    if (taTruckSelect) {
+      taAssign(taTruckSelect.getAttribute("data-ta-truck"), taTruckSelect.value);
+      return;
+    }
+
+    const taPasteBox = event.target.closest("[data-ta-paste]");
+    if (taPasteBox) {
+      // Held in state, not read on submit, so a re-render cannot lose it.
+      taPaste = taPasteBox.value;
       return;
     }
 

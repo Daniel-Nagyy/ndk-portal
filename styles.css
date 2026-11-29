@@ -5349,3 +5349,224 @@ tr:has(.hos-badge-short) { background: rgba(255, 77, 94, .07); }
   .sb-popups { top: auto; bottom: 10px; right: 10px; left: 10px; width: auto; max-height: 60vh; }
   .sb-card-actions { flex-direction: row; }
 }
+
+/* ---------- Truck Assignment ---------- */
+/* The board's job is to make a bad assignment impossible to miss, so severity
+   is carried by the row tint, the flag chips and the left edge at once rather
+   than by colour alone. */
+
+.ta-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+.ta-note--ok { border-color: rgba(53, 199, 107, 0.4); background: rgba(53, 199, 107, 0.08); }
+.ta-note--bad { border-color: rgba(239, 107, 104, 0.45); background: rgba(239, 107, 104, 0.1); }
+.ta-note span { flex: 1; }
+.ta-note-x {
+  flex: none;
+  background: none;
+  border: 0;
+  color: var(--muted);
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.ta-note-x:hover { color: var(--text); }
+
+.ta-toolbar { align-items: flex-end; }
+.ta-toolbar-actions { margin-left: auto; }
+.ta-switch span { display: flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 0.88rem; }
+
+.ta-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 8px;
+  margin: 0 0 14px;
+}
+.ta-stat {
+  padding: 9px 11px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+}
+.ta-stat strong { display: block; font-size: 1.3rem; line-height: 1.15; }
+.ta-stat span { font-size: 0.74rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.ta-stat--good { border-color: rgba(53, 199, 107, 0.35); }
+.ta-stat--good strong { color: var(--green-bright); }
+.ta-stat--warn { border-color: rgba(243, 179, 61, 0.4); }
+.ta-stat--warn strong { color: var(--amber-bright); }
+.ta-stat--bad { border-color: rgba(239, 107, 104, 0.5); background: rgba(239, 107, 104, 0.08); }
+.ta-stat--bad strong { color: var(--red); }
+.ta-stat--info strong { color: var(--blue-bright); }
+
+.ta-problems { margin-bottom: 14px; }
+.ta-problems--bad { border-color: rgba(239, 107, 104, 0.45); }
+.ta-problems--warn { border-color: rgba(243, 179, 61, 0.35); }
+.ta-problems--good { border-color: rgba(53, 199, 107, 0.35); }
+.ta-allclear { color: var(--green-bright); font-weight: 600; font-size: 0.95rem; }
+
+.ta-problem-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.ta-problem {
+  display: grid;
+  grid-template-columns: 150px 120px 1fr;
+  gap: 10px;
+  align-items: baseline;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border-left: 3px solid var(--line-strong);
+  background: var(--panel-3);
+  font-size: 0.87rem;
+  line-height: 1.45;
+}
+.ta-problem--critical { border-left-color: var(--red); background: rgba(239, 107, 104, 0.08); }
+.ta-problem--warning { border-left-color: var(--amber); background: rgba(243, 179, 61, 0.07); }
+.ta-problem--info { border-left-color: var(--blue); }
+.ta-problem-tag { font-weight: 600; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); }
+.ta-problem--critical .ta-problem-tag { color: var(--red); }
+.ta-problem--warning .ta-problem-tag { color: var(--amber-bright); }
+.ta-problem-block { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.82rem; color: var(--muted); }
+
+.ta-table { table-layout: fixed; width: 100%; min-width: 980px; }
+.ta-table th { white-space: nowrap; }
+/* Fixed widths because a <select> sizes itself to its widest option, and the
+   truck labels carry a status and a category -- left to itself that one column
+   took 709px and pushed Start and End off the screen, which are the two the
+   page exists to show. */
+.ta-table th:nth-child(1), .ta-table td:nth-child(1) { width: 17%; }
+.ta-table th:nth-child(2), .ta-table td:nth-child(2) { width: 20%; }
+.ta-table th:nth-child(3), .ta-table td:nth-child(3) { width: 19%; }
+.ta-table th:nth-child(4), .ta-table td:nth-child(4) { width: 7%; }
+.ta-table th:nth-child(5), .ta-table td:nth-child(5) { width: 10%; }
+.ta-table th:nth-child(6), .ta-table td:nth-child(6) { width: 9%; }
+.ta-table th:nth-child(7), .ta-table td:nth-child(7) { width: 8%; }
+.ta-table th:nth-child(8), .ta-table td:nth-child(8) { width: 10%; }
+.ta-table td { overflow: hidden; text-overflow: ellipsis; }
+.ta-row--critical { background: rgba(239, 107, 104, 0.07); box-shadow: inset 3px 0 0 var(--red); }
+.ta-row--warning { background: rgba(243, 179, 61, 0.06); box-shadow: inset 3px 0 0 var(--amber); }
+.ta-row--info { box-shadow: inset 3px 0 0 var(--line-strong); }
+.ta-row--ok { box-shadow: inset 3px 0 0 rgba(53, 199, 107, 0.45); }
+
+.ta-block { min-width: 150px; }
+.ta-block-id { display: block; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.84rem; }
+.ta-route { display: block; font-size: 0.72rem; color: var(--muted-2); }
+.ta-rule {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.72rem;
+  color: var(--amber-bright);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* NOT display:flex. A <td> set to flex drops out of the fixed table layout, so
+   the column stopped honouring its width and collapsed the dropdown to 35px.
+   Inline-block children keep the cell a real table cell. */
+.ta-truck-cell { white-space: nowrap; }
+.ta-truck { display: inline-block; width: calc(100% - 34px); min-width: 0; vertical-align: middle; }
+.ta-lock { vertical-align: middle; margin-left: 4px; }
+.ta-lock {
+  flex: none;
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 5px;
+  cursor: pointer;
+  font-size: 0.85rem;
+  line-height: 1;
+  opacity: 0.5;
+}
+.ta-lock:hover { opacity: 1; }
+.ta-lock.is-on { opacity: 1; border-color: var(--amber); background: rgba(243, 179, 61, 0.12); }
+
+.ta-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ta-rollover {
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(74, 141, 255, 0.18);
+  color: var(--blue-bright);
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+.ta-dur { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--muted); }
+/* Over 24 hours is the case the clock-time sheet hides, so it is called out. */
+.ta-dur--long { color: var(--blue-bright); font-weight: 600; }
+.ta-dom { margin-left: 5px; font-size: 0.72rem; color: var(--muted-2); }
+
+.ta-flags { display: flex; flex-wrap: wrap; gap: 4px; }
+.ta-flag {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--panel-4);
+  color: var(--muted);
+}
+.ta-flag--ok { background: rgba(53, 199, 107, 0.14); color: var(--green-bright); }
+.ta-flag--double-booked,
+.ta-flag--truck-unavailable,
+.ta-flag--restriction { background: rgba(239, 107, 104, 0.16); color: var(--red); }
+.ta-flag--tight-turn,
+.ta-flag--truck-unconfirmed,
+.ta-flag--truck-unknown,
+.ta-flag--no-driver { background: rgba(243, 179, 61, 0.16); color: var(--amber-bright); }
+
+.ta-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 16px 0 10px; }
+.ta-tab {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.ta-tab:hover { color: var(--text); border-color: var(--line-strong); }
+.ta-tab.is-on { background: var(--panel-4); color: var(--text); border-color: var(--primary); }
+.ta-tab-count { color: var(--muted-2); font-variant-numeric: tabular-nums; }
+
+.ta-paste {
+  width: 100%;
+  margin: 8px 0 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.82rem;
+  resize: vertical;
+}
+.ta-muted { color: var(--muted); font-size: 0.85rem; line-height: 1.5; }
+
+.ta-status { padding: 2px 8px; border-radius: 999px; font-size: 0.74rem; font-weight: 600; background: var(--panel-4); color: var(--muted); }
+.ta-status--good-to-use, .ta-status--available { background: rgba(53, 199, 107, 0.14); color: var(--green-bright); }
+.ta-status--needs-confirmation { background: rgba(243, 179, 61, 0.16); color: var(--amber-bright); }
+.ta-status--unavailable { background: rgba(239, 107, 104, 0.16); color: var(--red); }
+
+.ta-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ta-chip { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel-3); font-size: 0.82rem; }
+.ta-chip--unavailable { border-color: rgba(239, 107, 104, 0.4); color: var(--red); }
+.ta-chip--needs-confirmation { border-color: rgba(243, 179, 61, 0.4); color: var(--amber-bright); }
+
+.ta-rule-add { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; }
+.ta-rule-add select { min-width: 190px; }
+.ta-rule-add input { flex: 1; min-width: 220px; }
+
+.ta-empty { text-align: center; }
+.ta-empty-icon { font-size: 2.2rem; margin-bottom: 6px; }
+.ta-empty p { max-width: 62ch; margin: 6px auto; color: var(--muted); line-height: 1.55; }
+.ta-empty-note { font-size: 0.85rem; color: var(--muted-2) !important; }
+
+@media (max-width: 760px) {
+  .ta-problem { grid-template-columns: 1fr; gap: 2px; }
+  .ta-toolbar-actions { margin-left: 0; width: 100%; }
+  .ta-stats { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); }
+}

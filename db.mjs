@@ -1050,3 +1050,338 @@ export function syncRecaps(recapsArray) {
   tx(recapsArray);
 }
 
+
+// ---------- Truck assignment (which truck covers which block) ----------
+//
+// Three small tables behind the Truck Assignment board:
+//
+//   assign_blocks        the blocks from the Relay upload, with their real
+//                        spans. Stored rather than re-parsed because a block
+//                        that started yesterday still holds a truck today, so
+//                        the board needs more than the file just uploaded.
+//   truck_assignments    the dispatcher's decisions. Separate from the blocks
+//                        so re-uploading a corrected export never wipes a
+//                        morning's work.
+//   driver_restrictions  "only CNG, no Volvo" — office knowledge that is not
+//                        in any export and has to be re-applied every day.
+db.exec(`
+CREATE TABLE IF NOT EXISTS assign_blocks (
+  block_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  driver_label TEXT,
+  drivers TEXT,                 -- JSON array
+  operator_id TEXT,
+  carrier TEXT,
+  domicile TEXT,
+  solo TEXT,
+  tractor_slot TEXT,
+  relay_tractor TEXT,
+  route TEXT,
+  start_at TEXT NOT NULL,       -- "YYYY-MM-DDTHH:MM", facility local
+  end_at TEXT NOT NULL,
+  start_date TEXT NOT NULL,
+  end_date TEXT,
+  minutes INTEGER,
+  span_days INTEGER DEFAULT 0,
+  stops TEXT,                   -- JSON array
+  imported_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_assign_blocks_day ON assign_blocks (account_id, start_date);
+CREATE INDEX IF NOT EXISTS idx_assign_blocks_span ON assign_blocks (account_id, end_at);
+
+CREATE TABLE IF NOT EXISTS truck_assignments (
+  account_id TEXT NOT NULL,
+  block_id TEXT NOT NULL,
+  truck TEXT,
+  locked INTEGER DEFAULT 0,     -- "DO NOT SWAP": the suggester leaves it alone
+  note TEXT,
+  updated_at TEXT DEFAULT (datetime('now')),
+  updated_by TEXT,
+  PRIMARY KEY (account_id, block_id)
+);
+
+CREATE TABLE IF NOT EXISTS driver_restrictions (
+  account_id TEXT NOT NULL,
+  driver_key TEXT NOT NULL,
+  driver TEXT,
+  rule TEXT,
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_driver_restrictions_key
+  ON driver_restrictions (account_id, driver_key);
+`);
+
+// The office sheet groups trucks by what they are and notes a home yard; the
+// Truck Tracker roster is the same list, so it gains those two fields rather
+// than the portal keeping two rosters that can disagree.
+for (const col of ["category", "domicile", "notes"]) {
+  addColumnIfMissing("down_trucks", col, "TEXT");
+}
+
+const assignBlockInsert = () => db.prepare(`
+  INSERT INTO assign_blocks (
+    block_id, account_id, driver_label, drivers, operator_id, carrier, domicile,
+    solo, tractor_slot, relay_tractor, route, start_at, end_at, start_date,
+    end_date, minutes, span_days, stops, imported_at
+  ) VALUES (
+    @block_id, @account_id, @driver_label, @drivers, @operator_id, @carrier, @domicile,
+    @solo, @tractor_slot, @relay_tractor, @route, @start_at, @end_at, @start_date,
+    @end_date, @minutes, @span_days, @stops, datetime('now')
+  )
+  ON CONFLICT(block_id) DO UPDATE SET
+    account_id = excluded.account_id,
+    driver_label = excluded.driver_label,
+    drivers = excluded.drivers,
+    operator_id = excluded.operator_id,
+    carrier = excluded.carrier,
+    domicile = excluded.domicile,
+    solo = excluded.solo,
+    tractor_slot = excluded.tractor_slot,
+    relay_tractor = excluded.relay_tractor,
+    route = excluded.route,
+    start_at = excluded.start_at,
+    end_at = excluded.end_at,
+    start_date = excluded.start_date,
+    end_date = excluded.end_date,
+    minutes = excluded.minutes,
+    span_days = excluded.span_days,
+    stops = excluded.stops,
+    imported_at = datetime('now')
+`);
+
+// A re-upload UPDATES a block rather than inserting a second one, so a
+// corrected export fixes the times in place and the truck already assigned to
+// that block stays assigned.
+export function saveAssignBlocks(accountId, blocks) {
+  const stmt = assignBlockInsert();
+  const run = db.transaction((items) => {
+    for (const b of items) {
+      stmt.run({
+        block_id: b.blockId,
+        account_id: accountId,
+        driver_label: b.driverLabel || "",
+        drivers: JSON.stringify(b.drivers || []),
+        operator_id: b.operatorId || "",
+        carrier: b.carrier || "",
+        domicile: b.domicile || "",
+        solo: b.solo || "",
+        tractor_slot: b.tractorSlot || "",
+        relay_tractor: b.relayTractor || "",
+        route: b.route || "",
+        start_at: b.startAt,
+        end_at: b.endAt,
+        start_date: b.startDate,
+        end_date: b.endDate || "",
+        minutes: b.minutes == null ? null : b.minutes,
+        span_days: b.spanDays || 0,
+        stops: JSON.stringify(b.stops || []),
+      });
+    }
+  });
+  run(blocks);
+  return blocks.length;
+}
+
+const hydrateBlock = (row) => {
+  const parse = (value, fallback) => {
+    try { return JSON.parse(value); } catch { return fallback; }
+  };
+  const minutes = row.minutes == null ? null : Number(row.minutes);
+  return {
+    blockId: row.block_id,
+    accountId: row.account_id,
+    driverLabel: row.driver_label || "NO DRIVER",
+    drivers: parse(row.drivers, []),
+    operatorId: row.operator_id || "",
+    carrier: row.carrier || "",
+    domicile: row.domicile || "",
+    solo: row.solo || "",
+    tractorSlot: row.tractor_slot || "",
+    relayTractor: row.relay_tractor || "",
+    route: row.route || "",
+    startAt: row.start_at,
+    endAt: row.end_at,
+    startDate: row.start_date,
+    endDate: row.end_date || "",
+    startTime: String(row.start_at || "").slice(11, 16),
+    endTime: String(row.end_at || "").slice(11, 16),
+    minutes,
+    spanDays: Number(row.span_days || 0),
+    stops: parse(row.stops, []),
+  };
+}
+
+// Every block the board may need for a given day: the day's own, anything
+// still running when the day starts, and anything that starts later and could
+// clash with a truck handed out today. In practice that is a few days either
+// side, which is cheap, and it is what makes the overlap check whole.
+export function assignBlocksAround(accountId, day, { daysBefore = 4, daysAfter = 4 } = {}) {
+  const shift = (iso, n) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ""));
+    if (!m) return iso;
+    return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + n))
+      .toISOString().slice(0, 10);
+  };
+  const rows = db.prepare(`
+    SELECT * FROM assign_blocks
+     WHERE account_id = ?
+       AND start_date >= ?
+       AND start_date <= ?
+     ORDER BY start_at, block_id
+  `).all(accountId, shift(day, -daysBefore), shift(day, daysAfter));
+  return rows.map(hydrateBlock);
+}
+
+// Which days have blocks, for the day picker. Chronological, because the
+// picker is a run of consecutive dates and reading it backwards is confusing.
+export function assignBlockDays(accountId) {
+  return db.prepare(`
+    SELECT start_date AS day, COUNT(*) AS blocks
+      FROM assign_blocks WHERE account_id = ?
+     GROUP BY start_date ORDER BY start_date ASC
+  `).all(accountId);
+}
+
+export function getTruckAssignments(accountId) {
+  const rows = db.prepare(
+    "SELECT block_id, truck, locked, note FROM truck_assignments WHERE account_id = ?",
+  ).all(accountId);
+  const assignments = {};
+  const locked = {};
+  const notes = {};
+  for (const row of rows) {
+    if (row.truck) assignments[row.block_id] = row.truck;
+    if (row.locked) locked[row.block_id] = 1;
+    if (row.note) notes[row.block_id] = row.note;
+  }
+  return { assignments, locked, notes };
+}
+
+// Clearing a truck deletes the row rather than storing an empty string, so
+// "unassigned" has one representation instead of two.
+export function setTruckAssignment(accountId, blockId, truck, { locked, note, by } = {}) {
+  const value = String(truck || "").trim();
+  if (!value && locked == null && note == null) {
+    db.prepare("DELETE FROM truck_assignments WHERE account_id = ? AND block_id = ?")
+      .run(accountId, blockId);
+    return { blockId, truck: "" };
+  }
+  db.prepare(`
+    INSERT INTO truck_assignments (account_id, block_id, truck, locked, note, updated_at, updated_by)
+    VALUES (?, ?, ?, ?, ?, datetime('now'), ?)
+    ON CONFLICT(account_id, block_id) DO UPDATE SET
+      truck = excluded.truck,
+      locked = COALESCE(excluded.locked, truck_assignments.locked),
+      note = COALESCE(excluded.note, truck_assignments.note),
+      updated_at = datetime('now'),
+      updated_by = excluded.updated_by
+  `).run(accountId, blockId, value, locked == null ? null : (locked ? 1 : 0), note == null ? null : String(note), by || null);
+  return { blockId, truck: value };
+}
+
+export function setTruckAssignments(accountId, picks, by) {
+  const tx = db.transaction((entries) => {
+    for (const [blockId, truck] of entries) setTruckAssignment(accountId, blockId, truck, { by });
+  });
+  const entries = Object.entries(picks || {});
+  tx(entries);
+  return entries.length;
+}
+
+// Only the day's own blocks, so "clear the day" cannot wipe tomorrow's work.
+export function clearTruckAssignmentsForDay(accountId, day) {
+  return db.prepare(`
+    DELETE FROM truck_assignments
+     WHERE account_id = ?
+       AND block_id IN (SELECT block_id FROM assign_blocks WHERE account_id = ? AND start_date = ?)
+  `).run(accountId, accountId, day).changes;
+}
+
+export function getDriverRestrictions(accountId) {
+  const rows = db.prepare(
+    "SELECT driver_key, driver, rule FROM driver_restrictions WHERE account_id = ?",
+  ).all(accountId);
+  const map = {};
+  const list = [];
+  for (const row of rows) {
+    if (row.rule) map[row.driver_key] = row.rule;
+    list.push({ driverKey: row.driver_key, driver: row.driver || row.driver_key, rule: row.rule || "" });
+  }
+  list.sort((a, b) => a.driver.localeCompare(b.driver));
+  return { map, list };
+}
+
+export function setDriverRestriction(accountId, driver, rule) {
+  const name = String(driver || "").replace(/\s+/g, " ").trim();
+  if (!name) return 0;
+  const key = name.toLowerCase();
+  const text = String(rule || "").trim();
+  if (!text) {
+    return db.prepare("DELETE FROM driver_restrictions WHERE account_id = ? AND driver_key = ?")
+      .run(accountId, key).changes;
+  }
+  db.prepare(`
+    INSERT INTO driver_restrictions (account_id, driver_key, driver, rule, updated_at)
+    VALUES (?, ?, ?, ?, datetime('now'))
+    ON CONFLICT(account_id, driver_key) DO UPDATE SET
+      driver = excluded.driver, rule = excluded.rule, updated_at = datetime('now')
+  `).run(accountId, key, name, text);
+  return 1;
+}
+
+// The roster, as the assignment engine wants it. The Truck Tracker's own
+// Available/Unavailable wording is left alone in the table and translated by
+// the engine, so nothing already entered has to be re-typed.
+export function truckRoster(accountId) {
+  return db.prepare(`
+    SELECT truck_number, status, category, domicile, notes, issue, make, fuel, body, vehicle_type
+      FROM down_trucks WHERE account_id = ?
+     ORDER BY truck_number
+  `).all(accountId).map((row) => ({
+    number: String(row.truck_number || "").trim(),
+    status: row.status || "",
+    category: row.category || "",
+    domicile: row.domicile || "",
+    notes: row.notes || row.issue || "",
+    make: row.make || "",
+    fuel: row.fuel || "",
+    body: row.body || "",
+    vehicle_type: row.vehicle_type || "",
+  })).filter((t) => t.number);
+}
+
+// Pasting the office pool. Trucks already on the roster are UPDATED, so a
+// paste refreshes statuses instead of creating a second row for every truck.
+export function upsertTrucks(accountId, trucks) {
+  const find = db.prepare(
+    "SELECT id FROM down_trucks WHERE account_id = ? AND UPPER(REPLACE(truck_number,' ','')) = ?",
+  );
+  const update = db.prepare(`
+    UPDATE down_trucks SET status = ?, category = ?, domicile = ?,
+      notes = COALESCE(NULLIF(?, ''), notes), updated_at = datetime('now')
+     WHERE id = ?
+  `);
+  const insert = db.prepare(`
+    INSERT INTO down_trucks (id, account_id, truck_number, status, category, domicile, notes)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  let added = 0;
+  let updated = 0;
+  const tx = db.transaction((items) => {
+    for (const t of items) {
+      const number = String(t.number || "").trim();
+      if (!number) continue;
+      const key = number.toUpperCase().replace(/\s+/g, "");
+      const existing = find.get(accountId, key);
+      if (existing) {
+        update.run(t.status || "", t.category || "", t.domicile || "", t.notes || "", existing.id);
+        updated += 1;
+      } else {
+        insert.run(genId("truck"), accountId, number, t.status || "", t.category || "", t.domicile || "", t.notes || "");
+        added += 1;
+      }
+    }
+  });
+  tx(trucks || []);
+  return { added, updated };
+}

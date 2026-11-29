@@ -23,9 +23,13 @@ import {
   getAccountByApiKey, regenerateApiKey,
   driverSlotOptions, driverSlotMatches, driverSlotHistory, saveDriverShifts, clearDriverShifts,
   clearLegacyDriverShifts,
-  listAlerts, getAlert, dismissAlert, dismissAlerts, alertCounts, pruneAlerts
+  listAlerts, getAlert, dismissAlert, dismissAlerts, alertCounts, pruneAlerts,
+  saveAssignBlocks, assignBlocksAround, assignBlockDays, getTruckAssignments,
+  setTruckAssignment, setTruckAssignments, clearTruckAssignmentsForDay,
+  getDriverRestrictions, setDriverRestriction, truckRoster, upsertTrucks
 } from './db.mjs';
 import { blocksFromCsvs } from './trips-import.mjs';
+import { blocksFromTrips, planDay, suggestAssignments, parseTruckPaste } from './truck-assign.mjs';
 import { setLateItems, getLateItems, getIngestStatus, setSiteState } from './ingest-store.mjs';
 
 // Per-account dedupe for live extension alerts (accountId:dedupeKey -> lastSentMs).
@@ -1155,6 +1159,263 @@ const SLOT_ACCOUNTS = (process.env.DRIVER_SLOTS_ACCOUNTS || '')
     const key = url.searchParams.get('key') || '';
     if (!key) return sendJson(400, { success: false, error: 'No driver given' });
     sendJson(200, { success: true, key, shifts: driverSlotHistory(accountId, key) });
+    return;
+  }
+
+  // ---------- Truck assignment (which truck covers which block) ----------
+  //
+  // The dispatcher uploads the Relay Trips export, the portal works out each
+  // block's real span, and the board checks every truck against every other
+  // block it is on. Account-scoped like everything else; a superadmin may name
+  // another account with ?accountId=.
+  const assignAccountFor = (user, requested) => {
+    if (!user) return null;
+    if (!['dispatcher', 'manager', 'superadmin'].includes(user.role)) return null;
+    const accountId = user.role === 'superadmin' ? (requested || user.account_id) : user.account_id;
+    return accountId && canAccessAccount(user, accountId) ? accountId : null;
+  };
+
+  // Turnaround is a dispatcher setting, not a free-for-all: a negative value
+  // would turn the overlap check into nonsense, and a huge one would flag
+  // every truck in the fleet.
+  const assignTurnaround = (value) => {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return 60;
+    return Math.min(720, Math.max(0, Math.round(n)));
+  };
+
+  // Everything the board needs for one day, worked out server-side so the
+  // browser never has to agree with the server about what overlaps.
+  const assignBoardFor = (accountId, day, turnaround) => {
+    const blocks = assignBlocksAround(accountId, day);
+    const trucks = truckRoster(accountId);
+    const { assignments, locked, notes } = getTruckAssignments(accountId);
+    const { map: restrictions, list: restrictionList } = getDriverRestrictions(accountId);
+    const plan = planDay({
+      blocks, trucks, assignments, restrictions, day,
+      turnaroundMinutes: assignTurnaround(turnaround),
+    });
+    // The lock and the dispatcher's own note belong to the row, not the plan.
+    for (const row of plan.rows) {
+      row.locked = !!locked[row.blockId];
+      row.note = notes[row.blockId] || '';
+    }
+    // Every driver on the board, so the restriction editor can offer names
+    // rather than asking them to be typed exactly right.
+    const drivers = [...new Set(
+      plan.rows.flatMap((r) => r.drivers || []).filter(Boolean),
+    )].sort((a, b) => a.localeCompare(b));
+    return {
+      ...plan,
+      days: assignBlockDays(accountId),
+      roster: trucks,
+      restrictions: restrictionList,
+      drivers,
+      turnaroundMinutes: assignTurnaround(turnaround),
+    };
+  };
+
+  if (url.pathname === '/api/truck-assign/board' && req.method === 'GET') {
+    const authUser = getAuthUser(req);
+    if (!authUser) return sendJson(401, { success: false, error: 'Not authenticated' });
+    const accountId = assignAccountFor(authUser, url.searchParams.get('accountId'));
+    if (!accountId) return sendJson(403, { success: false, error: 'Not allowed for this account' });
+    const days = assignBlockDays(accountId);
+    // The day being planned is the next one that has not started yet -- after
+    // an evening upload, tomorrow. Not the earliest in the file (the export
+    // usually opens on a day already half run) and not the latest (a week out).
+    const today = new Date().toISOString().slice(0, 10);
+    const upcoming = days.find((d) => d.day >= today);
+    const day = url.searchParams.get('day')
+      || (upcoming && upcoming.day)
+      || (days.length && days[days.length - 1].day)
+      || today;
+    try {
+      sendJson(200, {
+        success: true, accountId,
+        ...assignBoardFor(accountId, day, url.searchParams.get('turnaround')),
+      });
+    } catch (error) {
+      sendJson(500, { success: false, error: simplifyError(error) });
+    }
+    return;
+  }
+
+  if (url.pathname === '/api/truck-assign/upload' && req.method === 'POST') {
+    (async () => {
+      try {
+        const authUser = getAuthUser(req);
+        if (!authUser) return sendJson(401, { success: false, error: 'Not authenticated' });
+        const accountId = assignAccountFor(authUser, url.searchParams.get('accountId'));
+        if (!accountId) return sendJson(403, { success: false, error: 'Not allowed for this account' });
+
+        const body = await readJsonBody(req);
+        const files = Array.isArray(body.files) ? body.files.filter((f) => f && typeof f.text === 'string') : [];
+        if (!files.length) return sendJson(400, { success: false, error: 'No CSV files received' });
+
+        const { blocks, stats } = blocksFromTrips(files, { carrier: (body.carrier || '').trim() });
+        if (!blocks.length) {
+          return sendJson(200, {
+            success: false,
+            error: 'No blocks found. Every row was missing a Block ID, a planned time, or belonged to another carrier.',
+            stats,
+          });
+        }
+        // Blocks update in place, so a corrected export fixes the times and
+        // every truck already assigned stays assigned.
+        saveAssignBlocks(accountId, blocks);
+        // Land on the day being planned, not the first in the file: a Relay
+        // export usually opens on a day that is already half run.
+        const today = new Date().toISOString().slice(0, 10);
+        const day = (body.day || '').trim()
+          || (stats.dates || []).find((d) => d >= today)
+          || stats.first;
+        sendJson(200, {
+          success: true, stats,
+          ...assignBoardFor(accountId, day, body.turnaround),
+        });
+      } catch (error) {
+        sendJson(400, { success: false, error: simplifyError(error) });
+      }
+    })();
+    return;
+  }
+
+  if (url.pathname === '/api/truck-assign/assign' && req.method === 'POST') {
+    (async () => {
+      try {
+        const authUser = getAuthUser(req);
+        if (!authUser) return sendJson(401, { success: false, error: 'Not authenticated' });
+        const accountId = assignAccountFor(authUser, url.searchParams.get('accountId'));
+        if (!accountId) return sendJson(403, { success: false, error: 'Not allowed for this account' });
+
+        const body = await readJsonBody(req);
+        const blockId = String(body.blockId || '').trim();
+        if (!blockId) return sendJson(400, { success: false, error: 'No block given' });
+        // A block has to exist on THIS account before a truck can be put on
+        // it, or one account could write rows against another's blocks.
+        const owns = assignBlocksAround(accountId, String(body.day || '').trim() || new Date().toISOString().slice(0, 10), { daysBefore: 400, daysAfter: 400 })
+          .some((b) => b.blockId === blockId);
+        if (!owns) return sendJson(404, { success: false, error: 'That block is not on this account' });
+
+        setTruckAssignment(accountId, blockId, body.truck, {
+          locked: body.locked == null ? null : !!body.locked,
+          note: body.note == null ? null : String(body.note),
+          by: authUser.email || authUser.id,
+        });
+        const day = String(body.day || '').trim() || new Date().toISOString().slice(0, 10);
+        sendJson(200, { success: true, ...assignBoardFor(accountId, day, body.turnaround) });
+      } catch (error) {
+        sendJson(400, { success: false, error: simplifyError(error) });
+      }
+    })();
+    return;
+  }
+
+  // Fill the empty rows. Never touches a row that already has a truck, so a
+  // dispatcher's own choices and anything marked DO NOT SWAP are safe.
+  if (url.pathname === '/api/truck-assign/suggest' && req.method === 'POST') {
+    (async () => {
+      try {
+        const authUser = getAuthUser(req);
+        if (!authUser) return sendJson(401, { success: false, error: 'Not authenticated' });
+        const accountId = assignAccountFor(authUser, url.searchParams.get('accountId'));
+        if (!accountId) return sendJson(403, { success: false, error: 'Not allowed for this account' });
+
+        const body = await readJsonBody(req);
+        const day = String(body.day || '').trim();
+        if (!day) return sendJson(400, { success: false, error: 'No day given' });
+
+        const blocks = assignBlocksAround(accountId, day);
+        const { assignments } = getTruckAssignments(accountId);
+        const { map: restrictions } = getDriverRestrictions(accountId);
+        const { picks, unfilled } = suggestAssignments({
+          blocks, trucks: truckRoster(accountId), assignments, restrictions, day,
+          turnaroundMinutes: assignTurnaround(body.turnaround),
+        });
+        setTruckAssignments(accountId, picks, authUser.email || authUser.id);
+        sendJson(200, {
+          success: true, filled: Object.keys(picks).length, unfilled,
+          ...assignBoardFor(accountId, day, body.turnaround),
+        });
+      } catch (error) {
+        sendJson(400, { success: false, error: simplifyError(error) });
+      }
+    })();
+    return;
+  }
+
+  if (url.pathname === '/api/truck-assign/clear' && req.method === 'POST') {
+    (async () => {
+      try {
+        const authUser = getAuthUser(req);
+        if (!authUser) return sendJson(401, { success: false, error: 'Not authenticated' });
+        const accountId = assignAccountFor(authUser, url.searchParams.get('accountId'));
+        if (!accountId) return sendJson(403, { success: false, error: 'Not allowed for this account' });
+
+        const body = await readJsonBody(req);
+        const day = String(body.day || '').trim();
+        if (!day) return sendJson(400, { success: false, error: 'No day given' });
+        const cleared = clearTruckAssignmentsForDay(accountId, day);
+        sendJson(200, { success: true, cleared, ...assignBoardFor(accountId, day, body.turnaround) });
+      } catch (error) {
+        sendJson(400, { success: false, error: simplifyError(error) });
+      }
+    })();
+    return;
+  }
+
+  // The truck pool, pasted from the office sheet. Trucks already on the
+  // roster are refreshed rather than duplicated.
+  if (url.pathname === '/api/truck-assign/trucks' && req.method === 'POST') {
+    (async () => {
+      try {
+        const authUser = getAuthUser(req);
+        if (!authUser) return sendJson(401, { success: false, error: 'Not authenticated' });
+        const accountId = assignAccountFor(authUser, url.searchParams.get('accountId'));
+        if (!accountId) return sendJson(403, { success: false, error: 'Not allowed for this account' });
+
+        const body = await readJsonBody(req);
+        const trucks = Array.isArray(body.trucks) && body.trucks.length
+          ? body.trucks
+          : parseTruckPaste(body.paste || '');
+        if (!trucks.length) {
+          return sendJson(200, {
+            success: false,
+            error: 'Nothing recognised. Each line needs a truck number and a status next to it.',
+          });
+        }
+        const counts = upsertTrucks(accountId, trucks);
+        const day = String(body.day || '').trim() || new Date().toISOString().slice(0, 10);
+        sendJson(200, {
+          success: true, ...counts, parsed: trucks.length,
+          ...assignBoardFor(accountId, day, body.turnaround),
+        });
+      } catch (error) {
+        sendJson(400, { success: false, error: simplifyError(error) });
+      }
+    })();
+    return;
+  }
+
+  if (url.pathname === '/api/truck-assign/restriction' && req.method === 'POST') {
+    (async () => {
+      try {
+        const authUser = getAuthUser(req);
+        if (!authUser) return sendJson(401, { success: false, error: 'Not authenticated' });
+        const accountId = assignAccountFor(authUser, url.searchParams.get('accountId'));
+        if (!accountId) return sendJson(403, { success: false, error: 'Not allowed for this account' });
+
+        const body = await readJsonBody(req);
+        const driver = String(body.driver || '').trim();
+        if (!driver) return sendJson(400, { success: false, error: 'No driver given' });
+        setDriverRestriction(accountId, driver, body.rule);
+        const day = String(body.day || '').trim() || new Date().toISOString().slice(0, 10);
+        sendJson(200, { success: true, ...assignBoardFor(accountId, day, body.turnaround) });
+      } catch (error) {
+        sendJson(400, { success: false, error: simplifyError(error) });
+      }
+    })();
     return;
   }
 
