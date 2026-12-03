@@ -182,6 +182,11 @@ addColumnIfMissing("accounts", "telegram_chat_id", "TEXT");
 // Optional second group per account: only the high-focus Netradyne event types
 // (roadside parking, distraction, drowsiness). The main chat still gets everything.
 addColumnIfMissing("accounts", "telegram_focus_chat_id", "TEXT");
+// The focus group may belong to a different bot than the main chat. Ezer's
+// group is watched by its own bot, and a group can only be written to by a bot
+// that is in it, so one token cannot serve both. Unset means "use the account's
+// bot", which is how every focus group worked before this.
+addColumnIfMissing("accounts", "telegram_focus_bot_token_enc", "TEXT");
 addColumnIfMissing("accounts", "api_key", "TEXT");
 // Truck Tracker asset fields (fleet roster: type, ownership, make, body, fuel, etc.)
 for (const col of ["vehicle_type", "ownership", "make", "body", "fuel", "owner", "license", "vin"]) {
@@ -567,10 +572,12 @@ export function createAccount(input) {
   db.prepare(`INSERT INTO accounts
     (id, name, geotab_server, geotab_database, geotab_username, geotab_password_enc,
      netradyne_email, netradyne_password_enc, netradyne_poll_ms,
-     telegram_bot_token_enc, telegram_chat_id, telegram_focus_chat_id, api_key)
+     telegram_bot_token_enc, telegram_chat_id, telegram_focus_chat_id,
+     telegram_focus_bot_token_enc, api_key)
     VALUES (@id,@name,@geotab_server,@geotab_database,@geotab_username,@geotab_password_enc,
      @netradyne_email,@netradyne_password_enc,@netradyne_poll_ms,
-     @telegram_bot_token_enc,@telegram_chat_id,@telegram_focus_chat_id,@api_key)`).run({
+     @telegram_bot_token_enc,@telegram_chat_id,@telegram_focus_chat_id,
+     @telegram_focus_bot_token_enc,@api_key)`).run({
     id,
     api_key: genApiKey(),
     name: input.name,
@@ -584,6 +591,7 @@ export function createAccount(input) {
     telegram_bot_token_enc: input.telegramBotToken ? encrypt(input.telegramBotToken) : null,
     telegram_chat_id: input.telegramChatId || null,
     telegram_focus_chat_id: input.telegramFocusChatId || null,
+    telegram_focus_bot_token_enc: input.telegramFocusBotToken ? encrypt(input.telegramFocusBotToken) : null,
   });
   return getAccount(id);
 }
@@ -608,13 +616,17 @@ export function updateAccount(id, input) {
     telegram_bot_token_enc: input.telegramBotToken != null ? (input.telegramBotToken ? encrypt(input.telegramBotToken) : null) : a.telegram_bot_token_enc,
     telegram_chat_id: input.telegramChatId ?? a.telegram_chat_id,
     telegram_focus_chat_id: input.telegramFocusChatId ?? a.telegram_focus_chat_id,
+    telegram_focus_bot_token_enc: input.telegramFocusBotToken != null
+      ? (input.telegramFocusBotToken ? encrypt(input.telegramFocusBotToken) : null)
+      : a.telegram_focus_bot_token_enc,
     id,
   };
   db.prepare(`UPDATE accounts SET name=@name, geotab_server=@geotab_server, geotab_database=@geotab_database,
     geotab_username=@geotab_username, geotab_password_enc=@geotab_password_enc,
     netradyne_email=@netradyne_email, netradyne_password_enc=@netradyne_password_enc,
     netradyne_poll_ms=@netradyne_poll_ms, telegram_bot_token_enc=@telegram_bot_token_enc,
-    telegram_chat_id=@telegram_chat_id, telegram_focus_chat_id=@telegram_focus_chat_id
+    telegram_chat_id=@telegram_chat_id, telegram_focus_chat_id=@telegram_focus_chat_id,
+    telegram_focus_bot_token_enc=@telegram_focus_bot_token_enc
     WHERE id=@id`).run(next);
   return getAccount(id);
 }
@@ -658,6 +670,7 @@ export function getAccountCredentials(id) {
       botToken: a.telegram_bot_token_enc ? decrypt(a.telegram_bot_token_enc) : "",
       chatId: a.telegram_chat_id || "",
       focusChatId: a.telegram_focus_chat_id || "",
+      focusBotToken: a.telegram_focus_bot_token_enc ? decrypt(a.telegram_focus_bot_token_enc) : "",
     },
   };
 }
@@ -678,6 +691,7 @@ export function publicAccount(a) {
     hasNetradyne: Boolean(a.netradyne_email && a.netradyne_password_enc),
     hasTelegram: Boolean(a.telegram_chat_id),
     hasTelegramFocus: Boolean(a.telegram_focus_chat_id),
+    hasTelegramFocusBot: Boolean(a.telegram_focus_bot_token_enc),
     // The account's own extension API key (shown to its owner/dispatchers to configure
     // the browser extension). It only ever accompanies the user's own account.
     apiKey: a.api_key || null,

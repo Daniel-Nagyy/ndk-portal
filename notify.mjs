@@ -53,7 +53,13 @@ export async function sendPushToAccount(accountId, payload) {
 // skipped rather than falling back — the main chat already received a copy.
 export async function sendTelegramToAccount(accountId, text, { focus = false } = {}) {
   const creds = accountId ? getAccountCredentials(accountId) : null;
-  const botToken = (creds?.telegram?.botToken) || process.env.TELEGRAM_BOT_TOKEN;
+  const mainBot = (creds?.telegram?.botToken) || process.env.TELEGRAM_BOT_TOKEN;
+  // The focus group may be watched by its own bot. Telegram only lets a bot
+  // write to a group it is a member of, so a second group often means a second
+  // token; without one, the send fails with "chat not found" and looks like a
+  // wrong chat id. Unset falls back to the account's bot, as before.
+  const focusBot = (creds?.telegram?.focusBotToken) || process.env.TELEGRAM_FOCUS_BOT_TOKEN || "";
+  const botToken = focus ? (focusBot || mainBot) : mainBot;
   const chatId = focus
     ? ((creds?.telegram?.focusChatId) || process.env.TELEGRAM_FOCUS_CHAT_ID || "")
     : ((creds?.telegram?.chatId) || process.env.TELEGRAM_CHAT_ID);

@@ -5,10 +5,15 @@
 //   node scripts/telegram-chat.mjs set   <accountId> <main|focus> <chatId>
 //   node scripts/telegram-chat.mjs clear <accountId> <main|focus>
 //   node scripts/telegram-chat.mjs test  <accountId> <main|focus>
+//   node scripts/telegram-chat.mjs bot   <accountId> focus <botToken|->
 //
 // "main"  = the group that gets every alert (HOS + all Netradyne).
 // "focus" = the quieter second group: roadside parking, distraction, drowsiness,
-//           and any HOS clock at 20 minutes left. Same bot as the main group.
+//           and any HOS clock at 20 minutes left.
+//
+// The focus group may be watched by its own bot ("bot ... focus <token>"), since
+// Telegram only lets a bot write to a group it has been added to. "-" removes it
+// and the focus group goes back to the account's own bot.
 //
 // "test" sends a real message so you can confirm the bot is actually in the group.
 import { listAccounts, getAccount, getAccountCredentials, updateAccount } from "../db.mjs";
@@ -24,6 +29,7 @@ function usage(msg) {
   node scripts/telegram-chat.mjs set   <accountId> <main|focus> <chatId>
   node scripts/telegram-chat.mjs clear <accountId> <main|focus>
   node scripts/telegram-chat.mjs test  <accountId> <main|focus>
+  node scripts/telegram-chat.mjs bot   <accountId> focus <botToken|->
 
 Accounts: ${listAccounts().map((a) => a.id).join(", ") || "(none)"}`);
   process.exit(1);
@@ -39,6 +45,9 @@ function status() {
     console.log(`   bot     ${bot}`);
     console.log(`   main    ${c.telegram.chatId || "- (falls back to TELEGRAM_CHAT_ID)"}`);
     console.log(`   focus   ${c.telegram.focusChatId || "- (no focus group; those alerts go to main only)"}`);
+    if (c.telegram.focusChatId) {
+      console.log(`   focus bot  ${c.telegram.focusBotToken ? "its own bot" : "same as above"}`);
+    }
   }
   console.log("\nBot tokens are never printed.");
 }
@@ -83,6 +92,31 @@ if (cmd === "clear") {
   updateAccount(accountId, { [field]: "" });
   console.log(`${which} chat cleared for ${account.name} (${accountId}).`);
   if (which === "focus") console.log("Focus-only alerts now go to the main chat only.");
+  process.exit(0);
+}
+
+if (cmd === "bot") {
+  const account = requireAccount();
+  if (which !== "focus") usage('only the focus group can have its own bot (try: bot <accountId> focus <token>)');
+  const token = chatId;  // the fourth argument, whatever it holds
+  if (!token) usage("bot needs <botToken>, or - to remove it");
+
+  if (token === "-") {
+    updateAccount(accountId, { telegramFocusBotToken: "" });
+    console.log(`Focus bot removed for ${account.name} (${accountId}); the focus group now uses the account's own bot.`);
+    process.exit(0);
+  }
+
+  // Telegram tokens are "<digits>:<35 or so of base64-ish>". Catching the shape
+  // here turns a silent 404 on every future alert into an error at the moment
+  // the mistake is made.
+  if (!/^\d{6,}:[A-Za-z0-9_-]{30,}$/.test(token)) {
+    usage("that does not look like a Telegram bot token (<digits>:<letters>)");
+  }
+
+  updateAccount(accountId, { telegramFocusBotToken: token });
+  console.log(`Focus bot set for ${account.name} (${accountId}). The token is not printed back.`);
+  console.log(`Confirm it can post: node scripts/telegram-chat.mjs test ${accountId} focus`);
   process.exit(0);
 }
 
