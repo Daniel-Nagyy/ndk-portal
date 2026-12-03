@@ -120,6 +120,97 @@ console.log("\n--- the token is stored, not echoed");
   eq("an unrelated update leaves it alone", db.getAccountCredentials(a.id).telegram.focusBotToken, FOCUS_BOT);
 }
 
+console.log("\n--- two focus groups at once");
+{
+  // Ezer's case: a working focus group already, and a second one opened on its
+  // own bot. Both must get the copy, on their own tokens.
+  const a = mk("Two Group Co", {
+    telegramBotToken: MAIN_BOT,
+    telegramChatId: "-100666",
+    telegramFocusChatId: "-100777",
+  });
+  const added = db.addFocusGroup(a.id, { chatId: "-5546171935", botToken: FOCUS_BOT, label: "Ezer Notifications" });
+  ok("the second group was added", added.added === true && added.primary === false);
+  ok("adding the same chat twice does nothing", db.addFocusGroup(a.id, { chatId: "-5546171935" }).added === false);
+
+  const groups = db.focusGroups(a.id);
+  eq("there are two", groups.length, 2);
+  eq("the original is still first", groups[0].chatId, "-100777");
+  eq("and still on the account bot", groups[0].botToken, MAIN_BOT);
+  eq("the new one is second", groups[1].chatId, "-5546171935");
+  eq("on its own bot", groups[1].botToken, FOCUS_BOT);
+  eq("carrying its label", groups[1].label, "Ezer Notifications");
+
+  const before = calls.length;
+  const res = await sendTelegramToAccount(a.id, "focus alert", { focus: true });
+  eq("both were messaged", calls.length - before, 2);
+  eq("the result says two groups", res.groups, 2);
+  eq("and two delivered", res.sent, 2);
+  ok("overall ok", res.ok);
+
+  const sent = calls.slice(before);
+  eq("the first on the account bot", botOf(sent[0].url), MAIN_BOT);
+  eq("to the original chat", sent[0].body.chat_id, "-100777");
+  eq("the second on the Ezer bot", botOf(sent[1].url), FOCUS_BOT);
+  eq("to the Ezer chat", sent[1].body.chat_id, "-5546171935");
+  eq("both carry the same text", sent[0].body.text, sent[1].body.text);
+
+  // The main chat is untouched by any of this.
+  const mainBefore = calls.length;
+  await sendTelegramToAccount(a.id, "everything");
+  eq("the main group still gets exactly one copy", calls.length - mainBefore, 1);
+  eq("on the account bot", botOf(lastCall().url), MAIN_BOT);
+  eq("to the main chat", lastCall().body.chat_id, "-100666");
+}
+
+console.log("\n--- one broken group must not silence the other");
+{
+  const a = mk("Half Broken Co", {
+    telegramBotToken: MAIN_BOT,
+    telegramChatId: "-100888",
+    telegramFocusChatId: "-100999",
+  });
+  db.addFocusGroup(a.id, { chatId: "-100000", botToken: FOCUS_BOT });
+
+  // Telegram refuses the second group: the bot was never added to it.
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ url: String(url), body });
+    if (body.chat_id === "-100000") {
+      return { ok: false, status: 400, text: async () => JSON.stringify({ description: "Bad Request: chat not found" }) };
+    }
+    return { ok: true, status: 200, text: async () => "{}" };
+  };
+
+  const res = await sendTelegramToAccount(a.id, "focus alert", { focus: true });
+  globalThis.fetch = realFetch;
+
+  ok("the good group still received it", res.ok === true);
+  eq("one of two delivered", [res.sent, res.groups], [1, 2]);
+  const bad = res.results.find((r) => r.chatId === "-100000");
+  ok("the broken one is reported", bad && bad.ok === false);
+  ok("with Telegram's own words", /chat not found/i.test(bad.description || ""));
+}
+
+console.log("\n--- removing the first group promotes the next");
+{
+  const a = mk("Promote Co", { telegramBotToken: MAIN_BOT, telegramFocusChatId: "-101111" });
+  db.addFocusGroup(a.id, { chatId: "-102222", botToken: FOCUS_BOT, label: "second" });
+  db.removeFocusGroup(a.id, "-101111");
+
+  const groups = db.focusGroups(a.id);
+  eq("one group left", groups.length, 1);
+  eq("the second was promoted", groups[0].chatId, "-102222");
+  ok("it kept its own bot", groups[0].ownBot === true);
+  eq("and it is the primary now", db.getAccountCredentials(a.id).telegram.focusChatId, "-102222");
+  eq("with nothing stranded behind it", db.getAccountCredentials(a.id).telegram.focusExtra.length, 0);
+
+  eq("removing one that is not there says so", db.removeFocusGroup(a.id, "-109999").removed, false);
+  db.removeFocusGroup(a.id, "-102222");
+  eq("removing the last leaves none", db.focusGroups(a.id).length, 0);
+}
+
 for (const f of [dbFile, `${dbFile}-wal`, `${dbFile}-shm`]) {
   try { fs.rmSync(f, { force: true }); } catch { /* the OS will get to it */ }
 }

@@ -6,6 +6,11 @@
 //   node scripts/telegram-chat.mjs clear <accountId> <main|focus>
 //   node scripts/telegram-chat.mjs test  <accountId> <main|focus>
 //   node scripts/telegram-chat.mjs bot   <accountId> focus <botToken|->
+//   node scripts/telegram-chat.mjs add   <accountId> focus <chatId> [botToken] [label]
+//   node scripts/telegram-chat.mjs drop  <accountId> focus <chatId>
+//
+// An account may watch SEVERAL focus groups: "set" replaces the first one,
+// "add" opens another alongside it, and every one of them gets the copy.
 //
 // "main"  = the group that gets every alert (HOS + all Netradyne).
 // "focus" = the quieter second group: roadside parking, distraction, drowsiness,
@@ -16,10 +21,13 @@
 // and the focus group goes back to the account's own bot.
 //
 // "test" sends a real message so you can confirm the bot is actually in the group.
-import { listAccounts, getAccount, getAccountCredentials, updateAccount } from "../db.mjs";
+import {
+  listAccounts, getAccount, getAccountCredentials, updateAccount,
+  focusGroups, addFocusGroup, removeFocusGroup,
+} from "../db.mjs";
 import { sendTelegramToAccount } from "../notify.mjs";
 
-const [cmd, accountId, which, chatId] = process.argv.slice(2);
+const [cmd, accountId, which, chatId, botArg, labelArg] = process.argv.slice(2);
 const TARGETS = ["main", "focus"];
 
 function usage(msg) {
@@ -30,6 +38,8 @@ function usage(msg) {
   node scripts/telegram-chat.mjs clear <accountId> <main|focus>
   node scripts/telegram-chat.mjs test  <accountId> <main|focus>
   node scripts/telegram-chat.mjs bot   <accountId> focus <botToken|->
+  node scripts/telegram-chat.mjs add   <accountId> focus <chatId> [botToken] [label]
+  node scripts/telegram-chat.mjs drop  <accountId> focus <chatId>
 
 Accounts: ${listAccounts().map((a) => a.id).join(", ") || "(none)"}`);
   process.exit(1);
@@ -44,9 +54,15 @@ function status() {
     console.log(`\n${a.name} (${a.id})`);
     console.log(`   bot     ${bot}`);
     console.log(`   main    ${c.telegram.chatId || "- (falls back to TELEGRAM_CHAT_ID)"}`);
-    console.log(`   focus   ${c.telegram.focusChatId || "- (no focus group; those alerts go to main only)"}`);
-    if (c.telegram.focusChatId) {
-      console.log(`   focus bot  ${c.telegram.focusBotToken ? "its own bot" : "same as above"}`);
+    const groups = focusGroups(a.id);
+    if (!groups.length) {
+      console.log("   focus   - (no focus group; those alerts go to main only)");
+    } else {
+      groups.forEach((g, i) => {
+        const who = g.ownBot ? "its own bot" : "the account bot";
+        const tag = g.label ? ` "${g.label}"` : "";
+        console.log(`   focus ${i + 1} ${g.chatId}${tag} via ${who}`);
+      });
     }
   }
   console.log("\nBot tokens are never printed.");
@@ -92,6 +108,47 @@ if (cmd === "clear") {
   updateAccount(accountId, { [field]: "" });
   console.log(`${which} chat cleared for ${account.name} (${accountId}).`);
   if (which === "focus") console.log("Focus-only alerts now go to the main chat only.");
+  process.exit(0);
+}
+
+if (cmd === "add") {
+  const account = requireAccount();
+  if (which !== "focus") usage('only focus groups come in more than one (try: add <accountId> focus <chatId>)');
+  if (!chatId) usage("add needs <chatId> (e.g. -5546171935)");
+  if (!/^-?\d+$/.test(chatId)) usage(`"${chatId}" is not a Telegram chat id (digits, usually negative for groups)`);
+  if (botArg && botArg !== "-" && !/^\d{6,}:[A-Za-z0-9_-]{30,}$/.test(botArg)) {
+    usage("that does not look like a Telegram bot token (<digits>:<letters>)");
+  }
+
+  const result = addFocusGroup(accountId, {
+    chatId,
+    botToken: botArg && botArg !== "-" ? botArg : "",
+    label: labelArg || "",
+  });
+  if (!result.added) {
+    console.error(`Not added: ${result.reason}`);
+    process.exit(1);
+  }
+
+  const groups = focusGroups(accountId);
+  console.log(`${account.name} (${accountId}) now has ${groups.length} focus group(s):`);
+  groups.forEach((g, i) => console.log(`  ${i + 1}. ${g.chatId}${g.label ? ` "${g.label}"` : ""} via ${g.ownBot ? "its own bot" : "the account bot"}`));
+  console.log("\nEvery one of them gets the focus copy. Tokens are not printed back.");
+  console.log(`Confirm this one can post: node scripts/telegram-chat.mjs test ${accountId} focus`);
+  process.exit(0);
+}
+
+if (cmd === "drop") {
+  const account = requireAccount();
+  if (which !== "focus") usage("drop only applies to focus groups");
+  if (!chatId) usage("drop needs <chatId>");
+  const result = removeFocusGroup(accountId, chatId);
+  if (!result.removed) {
+    console.error(`Not removed: ${result.reason}`);
+    process.exit(1);
+  }
+  const left = focusGroups(accountId);
+  console.log(`Removed ${chatId} from ${account.name} (${accountId}). ${left.length} focus group(s) left.`);
   process.exit(0);
 }
 

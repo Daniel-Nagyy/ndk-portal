@@ -187,6 +187,11 @@ addColumnIfMissing("accounts", "telegram_focus_chat_id", "TEXT");
 // that is in it, so one token cannot serve both. Unset means "use the account's
 // bot", which is how every focus group worked before this.
 addColumnIfMissing("accounts", "telegram_focus_bot_token_enc", "TEXT");
+// Further focus groups beyond the first, as JSON: [{chatId, botTokenEnc, label}].
+// Ezer watches two. A column per group would mean a migration every time
+// somebody opens another one, so the first stays in its own columns -- every
+// account already has it and nothing had to change -- and the rest live here.
+addColumnIfMissing("accounts", "telegram_focus_extra", "TEXT");
 addColumnIfMissing("accounts", "api_key", "TEXT");
 // Truck Tracker asset fields (fleet roster: type, ownership, make, body, fuel, etc.)
 for (const col of ["vehicle_type", "ownership", "make", "body", "fuel", "owner", "license", "vin"]) {
@@ -671,8 +676,117 @@ export function getAccountCredentials(id) {
       chatId: a.telegram_chat_id || "",
       focusChatId: a.telegram_focus_chat_id || "",
       focusBotToken: a.telegram_focus_bot_token_enc ? decrypt(a.telegram_focus_bot_token_enc) : "",
+      focusExtra: readFocusExtra(a),
     },
   };
+}
+
+// ---------- Focus groups ----------
+
+// A group is identified by its chat id. Telegram writes them as strings in some
+// places and numbers in others, so everything here compares the string form.
+const chatKey = (value) => String(value ?? "").trim();
+
+function readFocusExtra(a) {
+  if (!a || !a.telegram_focus_extra) return [];
+  let parsed;
+  try { parsed = JSON.parse(a.telegram_focus_extra); } catch { return []; }
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter((g) => g && chatKey(g.chatId))
+    .map((g) => ({
+      chatId: chatKey(g.chatId),
+      label: String(g.label || ""),
+      botToken: g.botTokenEnc ? decrypt(g.botTokenEnc) : "",
+    }));
+}
+
+// Every focus group for an account, the first one first. The caller gets the
+// bot to use with each, already resolved: the group's own, else the account's,
+// else the one in the environment.
+export function focusGroups(accountId) {
+  const a = getAccount(accountId);
+  if (!a) return [];
+  const creds = getAccountCredentials(accountId);
+  const accountBot = creds.telegram.botToken || process.env.TELEGRAM_BOT_TOKEN || "";
+  const groups = [];
+  if (creds.telegram.focusChatId) {
+    groups.push({
+      chatId: chatKey(creds.telegram.focusChatId),
+      label: "",
+      botToken: creds.telegram.focusBotToken || accountBot,
+      ownBot: Boolean(creds.telegram.focusBotToken),
+      primary: true,
+    });
+  }
+  for (const g of creds.telegram.focusExtra) {
+    // The same chat listed twice would be messaged twice.
+    if (groups.some((x) => x.chatId === g.chatId)) continue;
+    groups.push({
+      chatId: g.chatId,
+      label: g.label,
+      botToken: g.botToken || accountBot,
+      ownBot: Boolean(g.botToken),
+      primary: false,
+    });
+  }
+  return groups;
+}
+
+// Add a focus group. The first one an account gets goes in the original
+// columns, so an account with one group looks exactly as it always did.
+export function addFocusGroup(accountId, { chatId, botToken = "", label = "" } = {}) {
+  const a = getAccount(accountId);
+  if (!a) throw new Error(`Unknown account: ${accountId}`);
+  const id = chatKey(chatId);
+  if (!id) throw new Error("addFocusGroup needs a chatId");
+
+  if (focusGroups(accountId).some((g) => g.chatId === id)) {
+    return { added: false, reason: "already a focus group for this account" };
+  }
+
+  if (!a.telegram_focus_chat_id) {
+    updateAccount(accountId, { telegramFocusChatId: id, telegramFocusBotToken: botToken || "" });
+    return { added: true, primary: true };
+  }
+
+  const extra = readFocusExtra(a).map((g) => ({
+    chatId: g.chatId, label: g.label, botTokenEnc: g.botToken ? encrypt(g.botToken) : null,
+  }));
+  extra.push({ chatId: id, label: String(label || ""), botTokenEnc: botToken ? encrypt(botToken) : null });
+  db.prepare("UPDATE accounts SET telegram_focus_extra = ? WHERE id = ?").run(JSON.stringify(extra), accountId);
+  return { added: true, primary: false };
+}
+
+// Remove one. Taking away the first promotes the next, so the account is never
+// left with extras that nothing reads.
+export function removeFocusGroup(accountId, chatId) {
+  const a = getAccount(accountId);
+  if (!a) throw new Error(`Unknown account: ${accountId}`);
+  const id = chatKey(chatId);
+  const extra = readFocusExtra(a);
+
+  if (chatKey(a.telegram_focus_chat_id) === id) {
+    const next = extra[0] || null;
+    const rest = extra.slice(1).map((g) => ({
+      chatId: g.chatId, label: g.label, botTokenEnc: g.botToken ? encrypt(g.botToken) : null,
+    }));
+    updateAccount(accountId, {
+      telegramFocusChatId: next ? next.chatId : "",
+      telegramFocusBotToken: next ? (next.botToken || "") : "",
+    });
+    db.prepare("UPDATE accounts SET telegram_focus_extra = ? WHERE id = ?")
+      .run(rest.length ? JSON.stringify(rest) : null, accountId);
+    return { removed: true, promoted: next ? next.chatId : null };
+  }
+
+  const kept = extra.filter((g) => g.chatId !== id);
+  if (kept.length === extra.length) return { removed: false, reason: "not a focus group for this account" };
+  db.prepare("UPDATE accounts SET telegram_focus_extra = ? WHERE id = ?")
+    .run(kept.length ? JSON.stringify(kept.map((g) => ({
+      chatId: g.chatId, label: g.label, botTokenEnc: g.botToken ? encrypt(g.botToken) : null,
+    }))) : null, accountId);
+  return { removed: true, promoted: null };
 }
 
 // Safe public shape (no secrets).
@@ -692,6 +806,7 @@ export function publicAccount(a) {
     hasTelegram: Boolean(a.telegram_chat_id),
     hasTelegramFocus: Boolean(a.telegram_focus_chat_id),
     hasTelegramFocusBot: Boolean(a.telegram_focus_bot_token_enc),
+    telegramFocusGroupCount: (a.telegram_focus_chat_id ? 1 : 0) + readFocusExtra(a).length,
     // The account's own extension API key (shown to its owner/dispatchers to configure
     // the browser extension). It only ever accompanies the user's own account.
     apiKey: a.api_key || null,

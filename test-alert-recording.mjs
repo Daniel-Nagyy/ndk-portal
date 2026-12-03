@@ -10,6 +10,13 @@ import { register } from "node:module";
 import { pathToFileURL } from "node:url";
 
 // Stub ./db.mjs and the senders before notify.mjs imports them.
+//
+// Keep everything inside the register() source below ASCII. It is a data: URL,
+// so one em dash in a comment stops the module parsing, and the error you get
+// says the stub "does not provide" an export that is plainly written in it.
+//
+// The stub must export every name notify.mjs imports, or that same error
+// appears for the real reason: add new db imports here too.
 const recorded = [];
 const telegrams = [];
 const pushes = [];
@@ -28,6 +35,7 @@ register(
       export function getAccountCredentials() { return { telegram: { botToken: "t", chatId: "c" } }; }
       export function getSubscriptionsForAccount() { return [{ endpoint: "e" }]; }
       export function deleteSubscriptionByEndpoint() {}
+      export function focusGroups() { return [{ chatId: "f", botToken: "t", ownBot: false, label: "", primary: true }]; }
     \` };
     if (url === "stub:webpush") return { format: "module", shortCircuit: true, source: \`
       export default { setVapidDetails() {}, sendNotification: async () => { globalThis.__pushes.push(1); } };

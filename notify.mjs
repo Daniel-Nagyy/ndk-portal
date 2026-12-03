@@ -2,7 +2,8 @@
 import webpush from "web-push";
 import dotenv from "dotenv";
 import {
-  getAccountCredentials, getSubscriptionsForAccount, deleteSubscriptionByEndpoint, recordAlert,
+  focusGroups, getAccountCredentials, getSubscriptionsForAccount, deleteSubscriptionByEndpoint,
+  recordAlert,
 } from "./db.mjs";
 import { MUTED_KINDS } from "./alert-kinds.mjs";
 dotenv.config();
@@ -51,23 +52,7 @@ export async function sendPushToAccount(accountId, payload) {
 // `focus: true` targets the account's optional second (focus) group instead of
 // its main chat, using the same bot. If no focus chat is set the message is
 // skipped rather than falling back — the main chat already received a copy.
-export async function sendTelegramToAccount(accountId, text, { focus = false } = {}) {
-  const creds = accountId ? getAccountCredentials(accountId) : null;
-  const mainBot = (creds?.telegram?.botToken) || process.env.TELEGRAM_BOT_TOKEN;
-  // The focus group may be watched by its own bot. Telegram only lets a bot
-  // write to a group it is a member of, so a second group often means a second
-  // token; without one, the send fails with "chat not found" and looks like a
-  // wrong chat id. Unset falls back to the account's bot, as before.
-  const focusBot = (creds?.telegram?.focusBotToken) || process.env.TELEGRAM_FOCUS_BOT_TOKEN || "";
-  const botToken = focus ? (focusBot || mainBot) : mainBot;
-  const chatId = focus
-    ? ((creds?.telegram?.focusChatId) || process.env.TELEGRAM_FOCUS_CHAT_ID || "")
-    : ((creds?.telegram?.chatId) || process.env.TELEGRAM_CHAT_ID);
-  if (!botToken || !chatId) {
-    const why = !botToken ? "no_bot_token" : (focus ? "no_focus_chat" : "not_configured");
-    return { ok: false, skipped: why, focus };
-  }
-
+async function postToChat(botToken, chatId, text, { focus }) {
   const response = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -81,6 +66,56 @@ export async function sendTelegramToAccount(accountId, text, { focus = false } =
     return { ok: false, error: `telegram_${response.status}`, description, chatId, focus };
   }
   return { ok: true, chatId, focus };
+}
+
+export async function sendTelegramToAccount(accountId, text, { focus = false } = {}) {
+  const creds = accountId ? getAccountCredentials(accountId) : null;
+  const mainBot = (creds?.telegram?.botToken) || process.env.TELEGRAM_BOT_TOKEN;
+
+  if (!focus) {
+    const chatId = (creds?.telegram?.chatId) || process.env.TELEGRAM_CHAT_ID;
+    if (!mainBot || !chatId) {
+      return { ok: false, skipped: !mainBot ? "no_bot_token" : "not_configured", focus: false };
+    }
+    return postToChat(mainBot, chatId, text, { focus: false });
+  }
+
+  // An account may watch several focus groups -- Ezer has two -- and each may
+  // belong to a different bot, because Telegram only lets a bot write to a
+  // group it has been added to. Every group is sent to, each on its own bot,
+  // and one group being misconfigured must not silence the others.
+  const groups = accountId ? focusGroups(accountId) : [];
+  if (!groups.length) {
+    const envChat = process.env.TELEGRAM_FOCUS_CHAT_ID || "";
+    const envBot = process.env.TELEGRAM_FOCUS_BOT_TOKEN || mainBot;
+    if (!envChat) return { ok: false, skipped: "no_focus_chat", focus: true };
+    if (!envBot) return { ok: false, skipped: "no_bot_token", focus: true };
+    return postToChat(envBot, envChat, text, { focus: true });
+  }
+
+  const settled = await Promise.allSettled(groups.map((g) => (
+    g.botToken
+      ? postToChat(g.botToken, g.chatId, text, { focus: true })
+      : Promise.resolve({ ok: false, skipped: "no_bot_token", chatId: g.chatId, focus: true })
+  )));
+  const results = settled.map((r, i) => (
+    r.status === "fulfilled" ? r.value : { ok: false, error: String(r.reason), chatId: groups[i].chatId, focus: true }
+  ));
+  const delivered = results.filter((r) => r.ok);
+  return {
+    // ok means it reached at least one group; `results` says what each one did.
+    ok: delivered.length > 0,
+    focus: true,
+    chatId: (delivered[0] || results[0]).chatId,
+    groups: results.length,
+    sent: delivered.length,
+    results,
+    ...(delivered.length ? {} : {
+      error: results[0].error,
+      skipped: results[0].skipped,
+      description: results[0].description,
+    }),
+  };
 }
 
 // Send an alert to an account through both channels.
