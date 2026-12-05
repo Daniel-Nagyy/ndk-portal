@@ -1866,9 +1866,15 @@ setInterval(() => { if (session) refreshAllData(false); }, 90000);
   };
   const taIssueLabel = (kind) => TA_ISSUE_LABELS[kind] || kind;
 
+  // Hidden for everyone for now, by request. Set this back to true to bring it
+  // back for the roles below -- nothing else was removed, and the endpoints,
+  // the saved assignments and the uploaded blocks are all still there.
+  const TRUCK_ASSIGN_VISIBLE = false;
+
   // Dispatchers, managers and superadmins. The server enforces this as well;
   // this only keeps the page out of the menu.
   function canSeeTruckAssign(user) {
+    if (!TRUCK_ASSIGN_VISIBLE) return false;
     if (!user) return false;
     return ["dispatcher", "manager", "superadmin"].includes(user.serverRole || user.role);
   }
@@ -4229,7 +4235,11 @@ function renderTopbar(user) {
     if (currentView === "owner-overview") return renderOwnerOverview(user);
     if (currentView === "owner-team") return renderOwnerTeam(user);
     if (currentView === "owner-issues") return renderOwnerIssues(user);
-    if (currentView === "truck-assign") return renderTruckAssign(user);
+    if (currentView === "truck-assign") {
+      // Not just off the menu: a bookmark or a stale hash must not reach it.
+      if (!canSeeTruckAssign(user)) return renderAdminDashboard(user);
+      return renderTruckAssign(user);
+    }
     if (currentView === "truck-tracker") return renderTruckTracker(user);
     if (currentView === "settings") return renderSettings(user);
     return renderAdminDashboard(user);
