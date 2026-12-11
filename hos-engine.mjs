@@ -5,7 +5,7 @@
 // fires once per cooldown window, so a clock winding down alerts at each tier.
 // The 20-minute tier is also copied to the account's Telegram focus group.
 import dotenv from "dotenv";
-import { listAccounts, getAccountCredentials, getRecaps } from "./db.mjs";
+import { listAccounts, getAccountCredentials, getRecaps, isDriverMuted } from "./db.mjs";
 import { computeReadiness } from "./geotab.mjs";
 import { notifyAccount } from "./notify.mjs";
 import { coverageForRows, coverageAlert, VERDICT } from "./hos-coverage.mjs";
@@ -100,6 +100,9 @@ async function alertOnRecapCoverage(account, readiness, now) {
   for (const row of rows) {
     const result = coverage[row.id];
     if (!result || result.verdict !== VERDICT.SHORT) continue;
+    // A muted driver is muted here too: "his HOS" covers the block-coverage
+    // warning as much as the clock tiers.
+    if (isDriverMuted(account.id, row.driverAssigned)) continue;
 
     // Keyed on the signature, not the wording. Mid-block the reason text holds
     // a countdown that changes every poll, so keying on the text would defeat
@@ -138,6 +141,11 @@ async function pollAccount(account) {
   alerts += await alertOnRecapCoverage(account, readiness, now);
 
   for (const driver of readiness.drivers) {
+    // Muted drivers are dropped before any alert is built, so both the status
+    // changes and the risk tiers go quiet for them. The mute is deliberately
+    // not a cooldown: nothing queues up to arrive later.
+    if (isDriverMuted(account.id, driver.driverName)) continue;
+
     // HOS status change (any -> any) → dispatcher Telegram only (no push to owner).
     const cur = driver.currentStatus;
     if (DUTY_STATUSES.has(cur)) {

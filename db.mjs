@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import bcrypt from "bcryptjs";
 import dotenv from "dotenv";
 import { encrypt, decrypt } from "./crypto.mjs";
+import { namesMatch } from "./name-match.mjs";
 dotenv.config();
 
 const DB_PATH = process.env.DB_PATH || "ndk-portal.db";
@@ -1238,6 +1239,19 @@ CREATE TABLE IF NOT EXISTS driver_restrictions (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_driver_restrictions_key
   ON driver_restrictions (account_id, driver_key);
+
+-- Drivers whose HOS alerts nobody wants to see. Stored per account and matched
+-- by name (not by Geotab id), because the same person comes back with a new
+-- driver record after a re-hire or an ELD swap and the mute should survive it.
+CREATE TABLE IF NOT EXISTS muted_drivers (
+  account_id TEXT NOT NULL,
+  driver_key TEXT NOT NULL,
+  driver TEXT NOT NULL,
+  note TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_muted_drivers_key
+  ON muted_drivers (account_id, driver_key);
 `);
 
 // The office sheet groups trucks by what they are and notes a home yard; the
@@ -1456,6 +1470,69 @@ export function setDriverRestriction(accountId, driver, rule) {
       driver = excluded.driver, rule = excluded.rule, updated_at = datetime('now')
   `).run(accountId, key, name, text);
   return 1;
+}
+
+// ---------- Muted drivers (no HOS alerts for this person) ----------
+//
+// Matching is by name through namesMatch, not by a raw string compare: Geotab
+// writes "ROMETRICK QUINTARD CAMP", Relay writes "Camp, Rometrick", and a mute
+// that only covered one spelling would leak alerts through the other. A single
+// token ("rome") is deliberately refused by namesMatch, so a mute has to name
+// the driver well enough to be unambiguous.
+export function mutedDrivers(accountId) {
+  return db.prepare(
+    "SELECT driver, driver_key, note, created_at FROM muted_drivers WHERE account_id = ? ORDER BY driver",
+  ).all(accountId).map((row) => ({
+    driver: row.driver,
+    driverKey: row.driver_key,
+    note: row.note || "",
+    createdAt: row.created_at,
+  }));
+}
+
+export function muteDriver(accountId, driver, note = "") {
+  const name = String(driver || "").replace(/\s+/g, " ").trim();
+  if (!name) return null;
+  const key = name.toLowerCase();
+  db.prepare(`
+    INSERT INTO muted_drivers (account_id, driver_key, driver, note, created_at)
+    VALUES (?, ?, ?, ?, datetime('now'))
+    ON CONFLICT(account_id, driver_key) DO UPDATE SET
+      driver = excluded.driver, note = excluded.note
+  `).run(accountId, key, name, String(note || "").trim() || null);
+  return { driver: name, driverKey: key };
+}
+
+export function unmuteDriver(accountId, driver) {
+  const key = String(driver || "").replace(/\s+/g, " ").trim().toLowerCase();
+  if (!key) return 0;
+  // Exact key first; otherwise drop whichever stored name refers to this person.
+  const exact = db.prepare("DELETE FROM muted_drivers WHERE account_id = ? AND driver_key = ?")
+    .run(accountId, key).changes;
+  if (exact) return exact;
+  let dropped = 0;
+  for (const row of mutedDrivers(accountId)) {
+    if (namesMatch(row.driver, key)) {
+      dropped += db.prepare("DELETE FROM muted_drivers WHERE account_id = ? AND driver_key = ?")
+        .run(accountId, row.driverKey).changes;
+    }
+  }
+  return dropped;
+}
+
+// True when this driver's HOS alerts should be dropped. Never throws: a broken
+// mute table must not be able to stop the engine from alerting on everyone else.
+export function isDriverMuted(accountId, driverName) {
+  const name = String(driverName || "").trim();
+  if (!name) return false;
+  try {
+    const rows = mutedDrivers(accountId);
+    if (!rows.length) return false;
+    const key = name.replace(/\s+/g, " ").toLowerCase();
+    return rows.some((row) => row.driverKey === key || namesMatch(row.driver, name));
+  } catch {
+    return false;
+  }
 }
 
 // The roster, as the assignment engine wants it. The Truck Tracker's own
