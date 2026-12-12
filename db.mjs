@@ -160,6 +160,8 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 CREATE INDEX IF NOT EXISTS idx_alerts_feed ON alerts (dismissed_at, id DESC);
 CREATE INDEX IF NOT EXISTS idx_alerts_account ON alerts (account_id, id DESC);
+-- Looked up on every alert that is raised, to see whether it was just cleared.
+CREATE INDEX IF NOT EXISTS idx_alerts_dedupe ON alerts (account_id, dedupe_key, dismissed_at);
 
 CREATE TABLE IF NOT EXISTS auth_failures (
   id TEXT PRIMARY KEY,          -- "<provider>:<key>"
@@ -259,14 +261,45 @@ export const alertSeverityRank = (severity) =>
 // weekend, short enough that the table does not grow without bound.
 const ALERT_RETENTION_DAYS = 21;
 
+// Clearing an alert used to mean nothing: the engines re-raise on their own
+// cooldowns (9 min for extension alerts, 30 for HOS risks), so the board filled
+// straight back up and "Clear all" looked broken. A cleared alert now stays
+// cleared for this long.
+//
+// The match is deliberately narrow -- same account, same dedupe key, same
+// severity AND the same wording. The HOS tags do not carry the tier
+// (`hos-<driver>-<metric>` covers 60, 30 and 20 minutes alike), so matching on
+// the key alone would let a cleared 60-minute warning silence the 20-minute
+// one. A worsening clock changes severity and wording, so it still lands.
+const DISMISS_SUPPRESS_HOURS = Number(process.env.ALERT_DISMISS_SUPPRESS_HOURS ?? 6);
+
+// Was this exact alert cleared by hand recently? Telegram and push are not
+// affected either way -- this decides whether a board row is written, not
+// whether anyone is told.
+function dismissedRecently({ accountId, dedupeKey, severity, title }) {
+  if (!dedupeKey || !(DISMISS_SUPPRESS_HOURS > 0)) return false;
+  const row = db.prepare(`SELECT 1 FROM alerts
+    WHERE account_id = ? AND dedupe_key = ? AND severity = ? AND title = ?
+      AND dismissed_at IS NOT NULL
+      AND dismissed_at > datetime('now', ?)
+    LIMIT 1`).get(
+    String(accountId || ""), String(dedupeKey).slice(0, 200), severity,
+    String(title || "").slice(0, 300), `-${DISMISS_SUPPRESS_HOURS} hours`,
+  );
+  return Boolean(row);
+}
+
 export function recordAlert({ accountId, kind, severity, title, body, dedupeKey, meta }) {
+  const level = ALERT_SEVERITIES.includes(severity) ? severity : "info";
+  if (dismissedRecently({ accountId, dedupeKey, severity: level, title })) return null;
+
   const row = db
     .prepare(`INSERT INTO alerts (account_id, kind, severity, title, body, dedupe_key, meta)
               VALUES (?, ?, ?, ?, ?, ?, ?)`)
     .run(
       String(accountId || ""),
       String(kind || "other"),
-      ALERT_SEVERITIES.includes(severity) ? severity : "info",
+      level,
       String(title || "").slice(0, 300),
       String(body || "").slice(0, 2000),
       dedupeKey ? String(dedupeKey).slice(0, 200) : null,
