@@ -330,6 +330,22 @@ async function getDriverLogs(credentials, userId, server) {
   return { logs: [], logsError: lastError ? simplifyError(lastError) : null };
 }
 
+// Newest first, and deterministic when two logs carry the same dateTime.
+//
+// Geotab does not promise an order, and a driver who goes ON and then OFF in
+// the same recorded minute produces two logs with identical timestamps. Sorting
+// on dateTime alone leaves those two in whatever order the API happened to
+// return them, so the "current" status flipped between polls -- which is how a
+// driver who had gone off duty kept showing On Duty and kept paging the group.
+// The id is the tiebreak because it is the only other stable, ordered field on
+// the record.
+function byNewestLog(a, b) {
+  const at = safeDate(a && a.dateTime).getTime();
+  const bt = safeDate(b && b.dateTime).getTime();
+  if (at !== bt) return bt - at;
+  return String((b && b.id) || "").localeCompare(String((a && a.id) || ""));
+}
+
 function calculateCycleReset(logs, now) {
   const resetStatuses = new Set(["OFF", "SB", "PC"]);
   if (!Array.isArray(logs) || logs.length === 0) {
@@ -337,7 +353,7 @@ function calculateCycleReset(logs, now) {
   }
   const validLogs = logs
     .filter((log) => log && log.dateTime && log.status)
-    .sort((a, b) => new Date(b.dateTime) - new Date(a.dateTime));
+    .sort(byNewestLog);
   if (!validLogs.length) {
     return { cycleResetMinutes: null, cycleResetDisplay: "--" };
   }
@@ -365,7 +381,7 @@ function formatDate(value) {
   return date.toLocaleString("en-US", { hour: "2-digit", minute: "2-digit", hour12: true, month: "short", day: "numeric" });
 }
 
-function buildRow(user, logs, now, availability = {}, extraNote = null) {
+export function buildRow(user, logs, now, availability = {}, extraNote = null) {
   const allowedStatuses = new Set(["OFF", "SB", "ON", "D", "PC", "YM"]);
   const MAX_LOG_AGE_MS = 30 * 24 * 60 * 60 * 1000;
   const name = `${user.firstName || ""} ${user.lastName || ""}`.trim() || user.name || user.userName || "Unknown Driver";
@@ -411,7 +427,7 @@ function buildRow(user, logs, now, availability = {}, extraNote = null) {
   }
 
   const cycleReset = calculateCycleReset(filtered, now);
-  filtered.sort((a, b) => safeDate(b.dateTime) - safeDate(a.dateTime));
+  filtered.sort(byNewestLog);
   const latest = filtered[0];
 
   if (!allowedStatuses.has(latest.status) || (latest.status !== "OFF" && latest.status !== "SB" && latest.status !== "PC")) {

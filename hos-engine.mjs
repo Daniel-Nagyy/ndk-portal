@@ -151,7 +151,15 @@ async function pollAccount(account) {
     if (DUTY_STATUSES.has(cur)) {
       const sKey = `${account.id}:${driver.id}`;
       const prev = prevStatus.get(sKey);
-      if (prev && prev !== cur) {
+      // Identify the change by the LOG it came from, not just by the status.
+      // Two statuses recorded in the same minute, or a Geotab answer that
+      // leaves out the newest record for a poll or two, used to look like a
+      // fresh change on every pass and paged the group each time. Keyed this
+      // way, one record can only announce itself once.
+      const stamp = `${cur}@${driver.lastStatusChange || "?"}`;
+      const announced = sentAt.get(`status:${sKey}:${stamp}`);
+      if (prev && prev !== cur && !announced) {
+        sentAt.set(`status:${sKey}:${stamp}`, now);
         await notifyAccount(account.id, {
           title: `HOS status — ${driver.driverName}`,
           body: `${statusText(prev)} → ${statusText(cur)}`,
