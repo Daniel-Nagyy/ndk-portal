@@ -196,6 +196,11 @@ addColumnIfMissing("accounts", "telegram_focus_bot_token_enc", "TEXT");
 // account already has it and nothing had to change -- and the rest live here.
 addColumnIfMissing("accounts", "telegram_focus_extra", "TEXT");
 addColumnIfMissing("accounts", "api_key", "TEXT");
+// Telegram off for this account, without touching a token or a chat id.
+// Pausing has to be reversible in one command and must not make a configured
+// account look unconfigured, or turning it back on becomes a re-setup.
+addColumnIfMissing("accounts", "telegram_paused_at", "TEXT");
+addColumnIfMissing("accounts", "telegram_pause_reason", "TEXT");
 // Truck Tracker asset fields (fleet roster: type, ownership, make, body, fuel, etc.)
 for (const col of ["vehicle_type", "ownership", "make", "body", "fuel", "owner", "license", "vin"]) {
   addColumnIfMissing("down_trucks", col, "TEXT");
@@ -1503,6 +1508,33 @@ export function setDriverRestriction(accountId, driver, rule) {
       driver = excluded.driver, rule = excluded.rule, updated_at = datetime('now')
   `).run(accountId, key, name, text);
   return 1;
+}
+
+// ---------- Telegram pause (this account's groups go quiet) ----------
+//
+// For when the portal is saying something wrong and the group is being paged
+// about it. Push and the alert board are untouched: the alerts still land
+// where they can be reviewed, they just stop interrupting people. Nothing is
+// queued -- a paused account's messages are dropped, not held and dumped on
+// resume.
+export function telegramPause(accountId) {
+  const row = db.prepare(
+    "SELECT telegram_paused_at AS since, telegram_pause_reason AS reason FROM accounts WHERE id = ?",
+  ).get(accountId);
+  if (!row || !row.since) return { paused: false, since: null, reason: "" };
+  return { paused: true, since: row.since, reason: row.reason || "" };
+}
+
+export function pauseTelegram(accountId, reason = "") {
+  return db.prepare(`UPDATE accounts
+    SET telegram_paused_at = datetime('now'), telegram_pause_reason = ?
+    WHERE id = ?`).run(String(reason || "").trim() || null, accountId).changes;
+}
+
+export function resumeTelegram(accountId) {
+  return db.prepare(
+    "UPDATE accounts SET telegram_paused_at = NULL, telegram_pause_reason = NULL WHERE id = ?",
+  ).run(accountId).changes;
 }
 
 // ---------- Muted drivers (no HOS alerts for this person) ----------

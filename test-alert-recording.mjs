@@ -36,6 +36,7 @@ register(
       export function getSubscriptionsForAccount() { return [{ endpoint: "e" }]; }
       export function deleteSubscriptionByEndpoint() {}
       export function focusGroups() { return [{ chatId: "f", botToken: "t", ownBot: false, label: "", primary: true }]; }
+      export function telegramPause() { return { paused: false, since: null, reason: "" }; }
     \` };
     if (url === "stub:webpush") return { format: "module", shortCircuit: true, source: \`
       export default { setVapidDetails() {}, sendNotification: async () => { globalThis.__pushes.push(1); } };

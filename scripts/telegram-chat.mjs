@@ -8,6 +8,12 @@
 //   node scripts/telegram-chat.mjs bot   <accountId> focus <botToken|->
 //   node scripts/telegram-chat.mjs add   <accountId> focus <chatId> [botToken] [label]
 //   node scripts/telegram-chat.mjs drop  <accountId> focus <chatId>
+//   node scripts/telegram-chat.mjs pause <accountId> [reason]
+//   node scripts/telegram-chat.mjs resume <accountId>
+//
+// "pause" silences every Telegram group on that account -- main and focus --
+// until "resume". Nothing is queued: paused messages are dropped, not held.
+// Push and the alert board carry on, so the alerts are still there to review.
 //
 // An account may watch SEVERAL focus groups: "set" replaces the first one,
 // "add" opens another alongside it, and every one of them gets the copy.
@@ -24,6 +30,7 @@
 import {
   listAccounts, getAccount, getAccountCredentials, updateAccount,
   focusGroups, addFocusGroup, removeFocusGroup,
+  telegramPause, pauseTelegram, resumeTelegram,
 } from "../db.mjs";
 import { sendTelegramToAccount } from "../notify.mjs";
 
@@ -51,7 +58,12 @@ function status() {
     const bot = c.telegram.botToken
       ? "account bot"
       : (process.env.TELEGRAM_BOT_TOKEN ? "global env bot" : "NONE — nothing will send");
+    const pause = telegramPause(a.id);
     console.log(`\n${a.name} (${a.id})`);
+    if (pause.paused) {
+      console.log(`   PAUSED  since ${pause.since} UTC${pause.reason ? ` — ${pause.reason}` : ""}`);
+      console.log("           nothing is sending. `resume` turns it back on.");
+    }
     console.log(`   bot     ${bot}`);
     console.log(`   main    ${c.telegram.chatId || "- (falls back to TELEGRAM_CHAT_ID)"}`);
     const groups = focusGroups(a.id);
@@ -81,6 +93,28 @@ function requireTarget() {
 }
 
 if (!cmd || cmd === "status") { status(); process.exit(0); }
+
+if (cmd === "pause") {
+  const account = requireAccount();
+  const reason = process.argv.slice(4).join(" ");
+  pauseTelegram(account.id, reason);
+  const p = telegramPause(account.id);
+  console.log(`Telegram PAUSED for ${account.name} since ${p.since} UTC${p.reason ? ` — ${p.reason}` : ""}.`);
+  console.log("Main and every focus group are silent. Push and the alert board still work.");
+  console.log(`Turn it back on with:  node scripts/telegram-chat.mjs resume ${account.id}`);
+  process.exit(0);
+}
+
+if (cmd === "resume") {
+  const account = requireAccount();
+  const was = telegramPause(account.id);
+  resumeTelegram(account.id);
+  console.log(was.paused
+    ? `Telegram is back on for ${account.name} (was paused since ${was.since} UTC).`
+    : `Telegram was not paused for ${account.name}. Nothing to do.`);
+  console.log("Nothing was queued while it was off, so no backlog arrives now.");
+  process.exit(0);
+}
 
 if (cmd === "set") {
   const account = requireAccount();

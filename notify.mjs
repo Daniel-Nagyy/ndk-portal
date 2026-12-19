@@ -3,7 +3,7 @@ import webpush from "web-push";
 import dotenv from "dotenv";
 import {
   focusGroups, getAccountCredentials, getSubscriptionsForAccount, deleteSubscriptionByEndpoint,
-  recordAlert,
+  recordAlert, telegramPause,
 } from "./db.mjs";
 import { MUTED_KINDS } from "./alert-kinds.mjs";
 dotenv.config();
@@ -69,6 +69,14 @@ async function postToChat(botToken, chatId, text, { focus }) {
 }
 
 export async function sendTelegramToAccount(accountId, text, { focus = false } = {}) {
+  // Paused accounts go quiet on both the main chat and every focus group.
+  // Checked here rather than at each caller so nothing can route around it.
+  if (accountId) {
+    const pause = telegramPause(accountId);
+    if (pause.paused) {
+      return { ok: false, skipped: "paused", focus, pausedSince: pause.since, reason: pause.reason };
+    }
+  }
   const creds = accountId ? getAccountCredentials(accountId) : null;
   const mainBot = (creds?.telegram?.botToken) || process.env.TELEGRAM_BOT_TOKEN;
 
