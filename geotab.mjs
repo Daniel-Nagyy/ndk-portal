@@ -303,37 +303,84 @@ async function getDriverAvailability(credentials, userId, server) {
   return emptyAvailability(lastError);
 }
 
-// Geotab truncates at this many records and does NOT promise the newest ones,
-// so a driver who hits the cap can have the log we actually care about -- the
-// one from five minutes ago -- left out of the answer entirely.
-const DUTY_LOG_RESULTS_LIMIT = Number(process.env.GEOTAB_DUTY_LOG_LIMIT || 500);
+// Geotab truncates at this many records and does NOT promise the newest ones.
+//
+// This is not theoretical. Candace Young on Ezer went off duty at 17:10Z and
+// the portal still said ON five hours later: the 7-day answer came back with
+// exactly 500 records ending at 17:05Z, because a DutyStatusLog is not only
+// duty statuses -- EngineShutdown, MotionStopped, EnginePowerup and the rest
+// are in there too and burn most of the budget. The one record that decided
+// whether a driver was on the clock was simply cut off.
+const DUTY_LOG_RESULTS_LIMIT = Number(process.env.GEOTAB_DUTY_LOG_LIMIT || 2000);
+
+// If an answer comes back at the cap we cannot trust it to contain "now", so
+// the recent end is re-read over a window small enough to fit. Narrowing
+// rather than one fixed window because the point is to find a span that is NOT
+// truncated, and how busy a driver is varies.
+const RECENT_WINDOW_HOURS = [24, 6, 1];
+
+// Merge answers from overlapping windows, newest kept once. Geotab ids are
+// unique per record, so the id is the identity.
+function mergeLogsById(...batches) {
+  const byId = new Map();
+  for (const batch of batches) {
+    for (const log of (batch || [])) {
+      if (log && log.id != null) byId.set(log.id, log);
+      else if (log) byId.set(`${log.dateTime}|${log.status}`, log);
+    }
+  }
+  return [...byId.values()];
+}
 
 async function getDriverLogs(credentials, userId, server) {
   const now = new Date();
   const weekAgo = new Date(now);
   weekAgo.setDate(now.getDate() - 7);
-  const searches = [
-    { search: { fromDate: weekAgo.toISOString(), toDate: now.toISOString(), userSearch: { id: userId } } },
-    { search: { fromDate: weekAgo.toISOString(), toDate: now.toISOString(), userSearch: { Id: userId } } }
-  ];
+
+  const fetchWindow = (userSearch, fromDate) => geotabCallWithRetry("Get", {
+    typeName: "DutyStatusLog",
+    credentials,
+    search: { fromDate: fromDate.toISOString(), toDate: now.toISOString(), userSearch },
+    resultsLimit: DUTY_LOG_RESULTS_LIMIT,
+  }, { retries: 3, delayMs: 500, server });
+
+  // Geotab has answered to both spellings over the years; try each in turn.
+  const shapes = [{ id: userId }, { Id: userId }];
   let lastError = null;
-  for (const item of searches) {
+  for (const userSearch of shapes) {
     try {
-      const result = await geotabCallWithRetry("Get", {
-        typeName: "DutyStatusLog",
-        credentials,
-        search: item.search,
-        resultsLimit: DUTY_LOG_RESULTS_LIMIT
-      }, { retries: 3, delayMs: 500, server });
-      if (Array.isArray(result) && result.length) {
-        return { logs: result, logsError: null };
+      const week = await fetchWindow(userSearch, weekAgo);
+      if (!Array.isArray(week) || !week.length) continue;
+      if (week.length < DUTY_LOG_RESULTS_LIMIT) return { logs: week, logsError: null };
+
+      // At the cap: the newest records may be missing. Re-read the recent end
+      // over shrinking windows until one comes back short, which is the proof
+      // that nothing was dropped from it.
+      let logs = week;
+      let truncated = true;
+      for (const hours of RECENT_WINDOW_HOURS) {
+        const from = new Date(now.getTime() - hours * 60 * 60 * 1000);
+        const recent = await fetchWindow(userSearch, from);
+        if (!Array.isArray(recent)) continue;
+        logs = mergeLogsById(logs, recent);
+        if (recent.length < DUTY_LOG_RESULTS_LIMIT) { truncated = false; break; }
       }
+      // Deliberately not reported as logsError: that flag makes the caller
+      // re-fetch 30 days with no cap at all, per driver, per poll. A warning
+      // in the server log is the right weight for "we did our best and the
+      // newest record might still be missing".
+      if (truncated) {
+        console.warn(`[geotab] duty logs truncated at ${DUTY_LOG_RESULTS_LIMIT} even over ${RECENT_WINDOW_HOURS[RECENT_WINDOW_HOURS.length - 1]}h for user ${userId}; current status may be stale.`);
+      }
+      return { logs, logsError: null };
     } catch (error) {
       lastError = error;
     }
   }
   return { logs: [], logsError: lastError ? simplifyError(lastError) : null };
 }
+
+export const __testing = { mergeLogsById, DUTY_LOG_RESULTS_LIMIT, RECENT_WINDOW_HOURS };
 
 // Newest first, and deterministic when two logs carry the same dateTime.
 //
