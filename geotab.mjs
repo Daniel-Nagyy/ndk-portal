@@ -303,6 +303,11 @@ async function getDriverAvailability(credentials, userId, server) {
   return emptyAvailability(lastError);
 }
 
+// Geotab truncates at this many records and does NOT promise the newest ones,
+// so a driver who hits the cap can have the log we actually care about -- the
+// one from five minutes ago -- left out of the answer entirely.
+const DUTY_LOG_RESULTS_LIMIT = Number(process.env.GEOTAB_DUTY_LOG_LIMIT || 500);
+
 async function getDriverLogs(credentials, userId, server) {
   const now = new Date();
   const weekAgo = new Date(now);
@@ -318,7 +323,7 @@ async function getDriverLogs(credentials, userId, server) {
         typeName: "DutyStatusLog",
         credentials,
         search: item.search,
-        resultsLimit: 500
+        resultsLimit: DUTY_LOG_RESULTS_LIMIT
       }, { retries: 3, delayMs: 500, server });
       if (Array.isArray(result) && result.length) {
         return { logs: result, logsError: null };
@@ -773,6 +778,22 @@ export async function getVehiclePositions(credentials) {
       isDeviceCommunicating: s.isDeviceCommunicating
     }))
   };
+}
+
+// Exactly what Geotab answers for one driver's duty status logs, unfiltered.
+// Diagnostic only (scripts/hos-why.mjs): when the app and MyGeotab disagree,
+// this is the difference between "the record never arrived" and "the record
+// arrived and we dropped it".
+export async function rawDutyLogs(credentials, userId) {
+  const server = credentials.server || DEFAULT_SERVER;
+  const auth = await authenticate({
+    database: credentials.database,
+    userName: credentials.username,
+    password: credentials.password,
+    server,
+  });
+  const { logs, logsError } = await getDriverLogs(auth.credentials, userId, server);
+  return { logs: logs || [], logsError, limit: DUTY_LOG_RESULTS_LIMIT };
 }
 
 export async function computeReadiness(credentials) {

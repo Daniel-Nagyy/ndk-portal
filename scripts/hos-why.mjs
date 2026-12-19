@@ -70,8 +70,39 @@ for (const d of matched) {
   if (d.note) console.log(`    note               ${d.note}`);
 }
 
+// The raw answer, for the one driver asked about. This is what separates "the
+// record never came back" from "it came back and we dropped it".
+if (driverArg && matched.length === 1) {
+  const { rawDutyLogs } = await import("../geotab.mjs");
+  try {
+    const { logs, logsError, limit } = await rawDutyLogs(creds.geotab, matched[0].id);
+    console.log("");
+    console.log(`  Geotab returned ${logs.length} duty status log(s) for the last 7 days (cap ${limit}).`);
+    if (logsError) console.log(`  log error: ${logsError}`);
+    if (logs.length >= limit) {
+      console.log("  *** AT THE CAP. Geotab does not promise the newest records when it");
+      console.log("      truncates, so the current status can be missing from this answer.");
+    }
+    const newest = [...logs]
+      .sort((a, b) => new Date(b.dateTime) - new Date(a.dateTime))
+      .slice(0, 8);
+    console.log("  newest records in the answer:");
+    for (const log of newest) {
+      console.log(`    ${log.dateTime}  ${String(log.status).padEnd(4)}` +
+        `  eventRecordStatus=${log.eventRecordStatus}  isIgnored=${log.isIgnored}  id=${log.id}`);
+    }
+    const oldest = [...logs].sort((a, b) => new Date(a.dateTime) - new Date(b.dateTime))[0];
+    if (oldest) console.log(`  oldest in the answer: ${oldest.dateTime}`);
+  } catch (error) {
+    console.log(`  could not read the raw logs: ${String(error.message || error)}`);
+  }
+}
+
 console.log("");
-console.log("If MyGeotab shows a newer status than 'since' above, the newest");
-console.log("DutyStatusLog record was not in Geotab's answer at this moment.");
-console.log("Run it again a minute later: if it catches up, the record was still");
-console.log("syncing; if it stays behind, the log query is the problem.");
+console.log("Read it like this:");
+console.log("  - newest record here is OLDER than MyGeotab's last status change");
+console.log("    -> the record was not in the answer. If the count is at the cap,");
+console.log("       that is why.");
+console.log("  - newest record here MATCHES MyGeotab but the portal says otherwise");
+console.log("    -> we dropped it: check eventRecordStatus (only 1 is kept) and");
+console.log("       isIgnored (true is dropped).");
