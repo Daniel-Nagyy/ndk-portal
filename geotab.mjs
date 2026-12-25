@@ -559,6 +559,54 @@ function driverDisplayName(user) {
 // (i.e. its groups), with NO extra carrier/activity filtering. This mirrors the page
 // one-to-one. Returns each driver's User record (for the display name) plus its parsed
 // availability so the callers don't refetch it per driver.
+// Databases that genuinely belong to ONE carrier, where listing every driver is
+// correct. Everything else is treated as shared (amazon_mm_na is), and a login
+// whose group scope cannot be established lists NOBODY rather than risk showing
+// another carrier's drivers. Separation beats completeness: a blank HOS page is
+// visibly broken, a page of someone else's drivers is not.
+const UNSCOPED_DATABASES = new Set(
+  String(process.env.GEOTAB_UNSCOPED_DATABASES || "")
+    .split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)
+);
+
+// The login's own User record. Matching only on `name` meant a username stored
+// as an email, or in a different case, silently found nothing — and "nothing"
+// used to mean "no scope", which meant "show everyone".
+export function findLoginUser(users, credentials) {
+  const want = String(credentials?.username || "").trim().toLowerCase();
+  if (!want) return null;
+  return (users || []).find((user) =>
+    [user?.name, user?.userName, user?.email]
+      .some((value) => String(value || "").trim().toLowerCase() === want)
+  ) || null;
+}
+
+export function scopeContext(users, credentials) {
+  const database = String(credentials?.database || "").toLowerCase();
+  const allowUnscoped = UNSCOPED_DATABASES.has(database);
+  const loginUser = findLoginUser(users, credentials);
+  const myGroupIds = new Set((loginUser?.companyGroups || []).map((g) => g.id));
+
+  if (!myGroupIds.size && !allowUnscoped) {
+    throw new Error(
+      `Geotab group scope unknown for "${credentials?.username}" on database "${credentials?.database}" — ` +
+      `refusing to list drivers, because on a shared database that would show another carrier's drivers. ` +
+      `Check the username matches the Geotab user, or set GEOTAB_UNSCOPED_DATABASES=${credentials?.database} ` +
+      `if that database belongs to one carrier only.`
+    );
+  }
+
+  const inScope = (user) => {
+    // Only reachable for a database explicitly declared single-carrier.
+    if (!myGroupIds.size) return true;
+    const groups = user?.driverGroups || [];
+    if (!groups.length) return false;            // no driver group → not on the page
+    return groups.some((g) => myGroupIds.has(g.id));
+  };
+
+  return { loginUser, myGroupIds, allowUnscoped, inScope };
+}
+
 async function authAndActiveDrivers(credentials) {
   const server = credentials.server || DEFAULT_SERVER;
   const auth = await authenticate({
@@ -581,14 +629,7 @@ async function authAndActiveDrivers(credentials) {
   // within the login user's own group scope. On the shared amazon_mm_na database a
   // driver operated by another DSP has no driver group here (e.g. Jennifer Reeves) and
   // so is hidden from this account's Availability page — we mirror that exactly.
-  const loginUser = users.find((u) => String(u.name || "").toLowerCase() === String(credentials.username || "").toLowerCase());
-  const myGroupIds = new Set((loginUser?.companyGroups || []).map((g) => g.id));
-  const inScope = (user) => {
-    const groups = user?.driverGroups || [];
-    if (!groups.length) return false;             // no driver group → not on the page
-    if (!myGroupIds.size) return true;            // login scope unknown → don't over-filter
-    return groups.some((g) => myGroupIds.has(g.id));
-  };
+  const { inScope } = scopeContext(users, credentials);
 
   const availById = new Map();
   let drivers = [];
@@ -601,20 +642,23 @@ async function authAndActiveDrivers(credentials) {
     drivers.push(usersById.get(driverId) || { id: driverId });
   }
 
-  // Scope to the login's driver groups (matches the page). Never let it empty the
-  // fleet: if scoping removes everyone (e.g. a setup with no driver groups), keep all.
+  // Scope to the login's driver groups (matches the page). This used to keep the
+  // WHOLE unscoped fleet when scoping matched nobody, so a scope that excluded
+  // everyone returned every carrier's drivers instead of none. An empty fleet is
+  // now a legitimate answer.
   const scoped = drivers.filter((u) => inScope(u));
-  if (scoped.length) {
-    const keepIds = new Set(scoped.map((u) => u.id));
-    for (const id of [...availById.keys()]) if (!keepIds.has(id)) availById.delete(id);
-    drivers = scoped;
-  }
+  const keepIds = new Set(scoped.map((u) => u.id));
+  for (const id of [...availById.keys()]) if (!keepIds.has(id)) availById.delete(id);
+  drivers = scoped;
 
-  // Fallback: if the availability entity gave us nothing (API hiccup), revert to the
-  // active-driver User list so the fleet is never silently empty.
+  // Fallback: if the availability entity gave us nothing (API hiccup), revert to
+  // the active-driver User list. This path never applied group scope at all, so
+  // an API hiccup on a shared database handed back every carrier's drivers; it
+  // is scoped the same way as the main path now.
   if (!drivers.length) {
     const fallback = users.filter((user) => {
       if (!user || !user.id || !user.isDriver) return false;
+      if (!inScope(user)) return false;
       const activeTo = user.activeTo ? safeDate(user.activeTo) : null;
       if (activeTo && !Number.isNaN(activeTo.getTime()) && activeTo.getTime() < now.getTime()) return false;
       if (seen.has(user.id)) return false;
