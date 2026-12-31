@@ -22,10 +22,17 @@ import { yardStatusByTruck } from "./yard-status.mjs";
 // customer's warehouse. So the fleet names its own, and may give each one the
 // word the office uses for it, which is what the board shows:
 //
-//   YARD_ZONES="Home yard=MGE, CLT41=CLT"
+//   YARD_ZONES="Home yard=MGE45, CLT41=CLT41"
 //
 // The part before "=" is the Geotab zone name, matched exactly but ignoring
 // case and outside spacing. The part after is optional and is only a label.
+//
+// Setting it is also a statement that these are ALL the yards: when it is set,
+// nothing else counts, whatever its name or type. Triple J runs two yards and
+// its Geotab database is Amazon's, which is full of zones called things like
+// "MDW5-OSY1-NODE" that the pattern reads as yards -- so a board built on the
+// patterns reported trucks as parked at home while they sat at a delivery
+// node. The fleet's own list is the one that is right.
 export function parseYardZones(raw = process.env.YARD_ZONES || "") {
   const byName = new Map();
   for (const piece of String(raw).split(",")) {
@@ -105,12 +112,14 @@ export async function yardForAccount(accountId, { force = false } = {}) {
         getVehiclePositions(creds.geotab),
       ]);
 
-      // A zone counts if it looks like a yard, or if this fleet named it one.
-      // The fleet's own label replaces the Geotab name on the board, so a
-      // dispatcher reads "at CLT", not "at CLT41".
+      // The fleet's own list when it has one, the name and type patterns
+      // otherwise. The label replaces the Geotab name on the board, so a
+      // dispatcher reads "at MGE45" rather than Geotab's "Home yard".
       const named = parseYardZones();
       const zones = zonesAll
-        .filter((z) => named.has(String(z?.name || "").trim().toLowerCase()) || isYardZone(z))
+        .filter((z) => named.size
+          ? named.has(String(z?.name || "").trim().toLowerCase())
+          : isYardZone(z))
         .map((z) => {
           const label = named.get(String(z?.name || "").trim().toLowerCase());
           return label ? { ...z, name: label } : z;
@@ -120,7 +129,7 @@ export async function yardForAccount(accountId, { force = false } = {}) {
           ok: false,
           error: "No Geotab zone looks like a yard. Either name one with \u201cyard\u201d, \u201cdomicile\u201d "
             + "or \u201cterminal\u201d in it, set its zone type to Home, or list the ones you use in "
-            + "YARD_ZONES (for example: YARD_ZONES=\"Home yard=MGE, CLT41=CLT\").",
+            + "YARD_ZONES (for example: YARD_ZONES=\"Home yard=MGE45, CLT41=CLT41\").",
           zonesSeen: zonesAll.map((z) => z.name || "(unnamed)"),
         };
       }
@@ -134,7 +143,11 @@ export async function yardForAccount(accountId, { force = false } = {}) {
       cache.set(accountId, { data, fetchedAt });
       return { ok: true, stale: false, fetchedAt: new Date(fetchedAt).toISOString(), ...data };
     } catch (error) {
-      const message = simplifyError(error);
+      // Never an empty reason. simplifyError can come back blank on an error
+      // it does not recognise, and the page then showed "Geotab did not
+      // answer" over a failure that had a perfectly good message on it.
+      const message = simplifyError(error) || String(error?.message || error || "")
+        || "Geotab did not answer.";
       // Stale positions, clearly labelled, beat no positions at all: a truck
       // that was in the yard twelve minutes ago is still worth knowing about.
       if (hit && age < STALE_MS) {

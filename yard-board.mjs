@@ -5,8 +5,11 @@
 //   yardStatusByTruck()  where every truck physically is (Geotab positions
 //                        against the yard polygons)
 //   truckRoster()        what each truck IS -- fuel, make, body, type, status
-//   assign_blocks +      when a truck that is out is due back: the end of the
-//   truck_assignments    block it is covering
+//   recaps               who took the truck today and when his tour is due to
+//                        finish -- the office's own record of the day, and the
+//                        best answer to "when is it back"
+//   assign_blocks +      the planned cover, used when the recap has no row for
+//   truck_assignments    the truck
 //
 // Pure: no Geotab calls, no database, no clock of its own. The server supplies
 // all three and the current time; this decides what a dispatcher sees.
@@ -18,6 +21,8 @@
 import { truckKey } from "./yard.mjs";
 import { truckTraits } from "./truck-assign.mjs";
 import { YARD_IN, YARD_OUT, YARD_STALE, YARD_NOFIX } from "./yard-status.mjs";
+import { recapByTruck } from "./yard-recap.mjs";
+import { namesMatch } from "./name-match.mjs";
 
 // A block whose end has already passed by more than this is not a pending
 // return — the truck should be back, and showing "due 4 hours ago" as an ETA
@@ -115,10 +120,12 @@ export function buildYardBoard({
   roster = [],
   blocks = [],
   assignments = {},
+  recaps = [],
   now = Date.now(),
 } = {}) {
   const byTruck = yardStatus.byTruck || {};
   const assignedBlocks = blocksByTruck(blocks, assignments);
+  const recapFor = recapByTruck(recaps, now);
 
   const rows = [];
   for (const truck of roster) {
@@ -137,7 +144,26 @@ export function buildYardBoard({
     // showing tomorrow's block end in that column reads as if it were gone.
     const away = presence !== YARD_IN;
     const block = away ? pendingBlock(assignedBlocks.get(key), now) : null;
-    const etaMs = block ? parseStamp(block.end_at ?? block.endAt) : null;
+    const recap = recapFor.get(key) || null;
+
+    // The recap wins over the planned block: it is what dispatch actually did
+    // today, and the block board can still hold a truck that was swapped out.
+    // A recap whose tour finished more than the grace window ago says nothing
+    // about where the truck is now, exactly as a long-finished block does not.
+    const recapEta = away && recap && recap.endMs != null
+      && recap.endMs >= now - OVERDUE_GRACE_MS ? recap.endMs : null;
+    const blockEta = block ? parseStamp(block.end_at ?? block.endAt) : null;
+    const etaMs = recapEta ?? blockEta;
+
+    // Two names for the same seat: the one the office wrote on the recap, and
+    // the one Geotab has logged into the unit. They usually agree. When they
+    // do not, both are shown -- a truck logged in under someone other than the
+    // driver the recap names is the kind of thing dispatch wants to see, not
+    // something to resolve silently in favour of either side.
+    const recapDriver = recap?.driver || "";
+    const geotabDriver = position?.driverName || "";
+    const driverMismatch = Boolean(recapDriver && geotabDriver
+      && !namesMatch(recapDriver, geotabDriver));
 
     const status = String(truck.status || "").trim();
     const outOfService = /^(down|unavailable)$/i.test(status);
@@ -168,10 +194,24 @@ export function buildYardBoard({
       etaAt: etaMs ? new Date(etaMs).toISOString() : null,
       etaMinutes: etaMs ? Math.round((etaMs - now) / 60000) : null,
       etaOverdue: Boolean(etaMs && etaMs < now),
-      etaSource: etaMs ? "block" : "",
+      etaSource: etaMs == null ? "" : (recapEta != null ? "recap" : "block"),
       blockId: block ? (block.block_id ?? block.blockId ?? "") : "",
       blockDrivers: driversOf(block),
       blockRoute: block ? String(block.route || "") : "",
+      // Drivers. `driver` is the one to show first; the other two are kept so
+      // the page can say where it came from and flag a disagreement.
+      driver: recapDriver || geotabDriver,
+      recapDriver,
+      geotabDriver,
+      driverSource: recapDriver ? "recap" : (geotabDriver ? "geotab" : ""),
+      driverMismatch,
+      // A unit Geotab reports as logged out, which is not the same as not
+      // knowing: an empty truck in the yard is a truck nobody has taken.
+      geotabLoggedOut: Boolean(position?.driverKnown && !geotabDriver),
+      recapBlockId: recap?.blockId || "",
+      recapTripId: recap?.tripId || "",
+      recapFinal: recap?.scheduledFinal || "",
+      recapDate: recap?.dailyDate || "",
     });
   }
 
@@ -244,7 +284,8 @@ export function filterBoard(rows, filter = {}) {
 
     if (search) {
       const hay = [row.truck, row.make, row.fuel, row.body, row.vehicleType,
-        row.category, row.zone, row.blockId, row.blockDrivers, row.notes]
+        row.category, row.zone, row.blockId, row.blockDrivers, row.notes,
+        row.driver, row.recapDriver, row.geotabDriver, row.recapBlockId]
         .join(" ").toLowerCase();
       if (!hay.includes(search)) return false;
     }

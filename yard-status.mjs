@@ -94,6 +94,10 @@ export function yardStatusByTruck({
       ageMinutes: ageMs == null ? null : Math.round(ageMs / 60000),
       latitude: Number.isFinite(lat) ? lat : null,
       longitude: Number.isFinite(lon) ? lon : null,
+      // Who Geotab says is in it. Empty means either nobody is logged in or
+      // Geotab did not say, which driverKnown separates.
+      driverName: String(status?.driverName || ""),
+      driverKnown: Boolean(status?.driverKnown),
     };
 
     // Two devices can carry the same number — a tractor swapped onto a new
@@ -129,7 +133,11 @@ export function yardLabel(entry) {
     case YARD_OUT: return "on the road";
     case YARD_STALE: {
       const age = entry.ageMinutes != null ? `no fix for ${hours(entry.ageMinutes)}` : "no recent fix";
-      return entry.zone ? `last at ${entry.zone}, ${age}` : age;
+      // A truck whose last fix was inside a yard is reported as being at that
+      // yard, because that is what it almost always means -- the unit went to
+      // sleep where it parked. The qualifier rides along so nobody mistakes it
+      // for a live fix.
+      return entry.zone ? `at ${entry.zone} (last known, ${age})` : age;
     }
     default: return "no position";
   }

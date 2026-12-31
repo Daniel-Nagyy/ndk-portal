@@ -1278,6 +1278,15 @@ const SLOT_ACCOUNTS = (process.env.DRIVER_SLOTS_ACCOUNTS || '')
     return;
   }
 
+  // "2026-12-30" shifted by whole days, through UTC so a daylight-saving
+  // boundary cannot land it on the wrong date.
+  const addDays = (iso, n) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ""));
+    if (!m) return iso;
+    return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + n))
+      .toISOString().slice(0, 10);
+  };
+
   // The yard page: what is parked here now, and what is coming back next.
   //
   //   GET /api/yard/board[?accountId=...][&refresh=1]
@@ -1307,11 +1316,19 @@ const SLOT_ACCOUNTS = (process.env.DRIVER_SLOTS_ACCOUNTS || '')
         const blocks = assignBlocksAround(accountId, today, { daysBefore: 2, daysAfter: 2 });
         const { assignments } = getTruckAssignments(accountId);
 
+        // Recap rows for yesterday, today and tomorrow. Yesterday because a
+        // night tour that started at 20:30 is still running at 04:30 and its
+        // row carries yesterday's date; tomorrow because dispatch builds the
+        // next day ahead and a truck already out on it is not back.
+        const recapDays = new Set([addDays(today, -1), today, addDays(today, 1)]);
+        const recaps = getRecaps(accountId).filter((r) => recapDays.has(r.dailyDate));
+
         const board = buildYardBoard({
           yardStatus: yardState.ok ? yardState : { byTruck: {} },
           roster: truckRoster(accountId),
           blocks,
           assignments,
+          recaps,
         });
 
         sendJson(200, {

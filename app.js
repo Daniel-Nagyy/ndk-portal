@@ -6533,6 +6533,16 @@ ${lowFuelLine}
   function yardGapLabel(minutes) {
     if (minutes == null) return "";
     const abs = Math.abs(minutes);
+    // Under a minute either way is "just now": "in 0m" read as a countdown
+    // that had stopped, and "0m ago" is not how anyone says it.
+    if (abs < 1) return "just now";
+    // Past two days the hours stop meaning anything -- "203h 47m ago" is a
+    // unit that has been asleep since the summer, and the days say that.
+    if (abs >= 48 * 60) {
+      const days = Math.floor(abs / 1440);
+      const span = `${days}d`;
+      return minutes < 0 ? `${span} ago` : `in ${span}`;
+    }
     const h = Math.floor(abs / 60);
     const m = abs % 60;
     const span = h ? (m ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
@@ -6712,16 +6722,16 @@ ${lowFuelLine}
         </tr></thead>
         <tbody>
           ${rows.map((row) => {
-            // A stale fix still says WHERE the truck last was. Showing only
-            // "No recent fix" made a truck asleep in the yard for three days
-            // look exactly like one that vanished on the road, so the zone
-            // comes too -- greyed, because we are reporting its last known
-            // place, not vouching for where it is now.
+            // A stale fix still says WHERE the truck last was, and a last fix
+            // inside a yard almost always means the unit went to sleep parked
+            // there. So the truck reads as being at that yard, with the
+            // qualifier beside it -- greyed rather than green, because this is
+            // its last known place and not a live fix.
             const staleWhere = row.zone
-              ? `<span class="pill gray">${escapeHtml(row.zone)}</span>`
-                + `<div class="dim">${escapeHtml(row.presenceLabel)}${row.fixAgeMinutes != null ? ` — ${yardGapLabel(row.fixAgeMinutes)} ago` : ""}</div>`
+              ? `<span class="pill gray">In yard · ${escapeHtml(row.zone)}</span>`
+                + `<div class="dim">last known location${row.fixAgeMinutes != null ? `, ${yardGapLabel(-row.fixAgeMinutes)}` : ""}</div>`
               : `<span class="pill gray">${escapeHtml(row.presenceLabel)}</span>`
-                + (row.fixAgeMinutes != null ? `<div class="dim">${escapeHtml(yardGapLabel(row.fixAgeMinutes))} ago</div>` : "");
+                + (row.fixAgeMinutes != null ? `<div class="dim">${escapeHtml(yardGapLabel(-row.fixAgeMinutes))}</div>` : "");
 
             const where = row.presence === "yard"
               ? `<span class="pill green">${escapeHtml(row.zone || "In yard")}</span>`
@@ -6729,12 +6739,32 @@ ${lowFuelLine}
                 ? `<span class="pill">Out</span>`
                 : staleWhere;
 
-            const back = row.presence === "yard"
+            // A stale fix inside a yard is a truck that is here, so "Back at"
+            // says so rather than "unknown" -- which read as if the truck were
+            // somewhere out there with no ETA.
+            const parkedHere = row.presence === "yard"
+              || (row.presence === "stale" && row.zone);
+
+            const back = (parkedHere && !row.etaAt)
               ? `<span class="dim">here</span>`
               : row.etaAt
                 ? `<strong class="${row.etaOverdue ? "eta-late" : ""}">${yardClock(row.etaAt)}</strong>
-                   <div class="dim">${escapeHtml(yardGapLabel(row.etaMinutes))}${row.etaOverdue ? " — due back" : ""}</div>`
+                   <div class="dim">${escapeHtml(yardGapLabel(row.etaMinutes))}${row.etaOverdue ? " — due back" : ""}</div>
+                   <div class="dim">${row.etaSource === "recap" ? "end of tour" : "end of block"}</div>`
                 : `<span class="dim">unknown</span>`;
+
+            // Who has it. The recap's name leads, because that is the office's
+            // own record; Geotab's login is shown beside it when the two
+            // disagree, rather than one quietly overriding the other.
+            const driverCell = row.driver
+              ? `<strong>${escapeHtml(row.driver)}</strong>`
+                + (row.driverMismatch
+                  ? `<div class="dim">Geotab login: ${escapeHtml(row.geotabDriver)}</div>`
+                  : row.driverSource === "geotab"
+                    ? `<div class="dim">from Geotab</div>` : "")
+              : row.geotabLoggedOut
+                ? `<span class="dim">nobody logged in</span>`
+                : `<span class="dim">—</span>`;
 
             const what = [row.fuel, row.make, row.vehicleType, row.body]
               .filter(Boolean).map((v) => `<span class="tag">${escapeHtml(v)}</span>`).join(" ");
@@ -6743,11 +6773,13 @@ ${lowFuelLine}
               <td><strong>${escapeHtml(row.truck)}</strong>
                   ${row.outOfService ? `<div class="pill red">${escapeHtml(row.status || "Out of service")}</div>` : ""}</td>
               <td>${what || `<span class="dim">—</span>`}</td>
-              <td>${where}${row.fixAgeMinutes != null && row.presence !== "yard"
+              <td>${where}${row.fixAgeMinutes != null && row.presence === "out"
                     ? `<div class="dim">fix ${escapeHtml(yardGapLabel(-row.fixAgeMinutes))}</div>` : ""}</td>
               <td>${back}</td>
-              <td>${row.blockDrivers ? escapeHtml(row.blockDrivers) : `<span class="dim">—</span>`}
-                  ${row.blockId ? `<div class="dim">${escapeHtml(row.blockId)}${row.blockRoute ? ` · ${escapeHtml(row.blockRoute)}` : ""}</div>` : ""}</td>
+              <td>${driverCell}
+                  ${row.recapBlockId || row.blockId
+                    ? `<div class="dim">${escapeHtml(row.recapBlockId || row.blockId)}${row.blockRoute ? ` · ${escapeHtml(row.blockRoute)}` : ""}</div>`
+                    : ""}</td>
             </tr>`;
           }).join("")}
         </tbody>

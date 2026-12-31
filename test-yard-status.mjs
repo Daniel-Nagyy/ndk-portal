@@ -59,7 +59,7 @@ const at = (id, lat, lon, minutesAgo = 5) => ({
   assert.equal(yardLabel(out.byTruck["39530"]), "on the road");
   // A stale fix still reports where the truck last was: a unit asleep in the
   // yard must not read the same as one that vanished on the road.
-  assert.equal(yardLabel(out.byTruck["59168"]), "last at MGE Home Yard, no fix for 4h");
+  assert.equal(yardLabel(out.byTruck["59168"]), "at MGE Home Yard (last known, no fix for 4h)");
   assert.equal(out.byTruck["59168"].zone, "MGE Home Yard", "a stale fix keeps its zone");
   assert.equal(out.byTruck["59168"].state, YARD_STALE, "but it is still not vouched for");
   assert.equal(yardLabel(out.byTruck["41002"]), "no position");

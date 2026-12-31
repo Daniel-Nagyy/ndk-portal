@@ -913,6 +913,43 @@ export async function getVehiclePositions(credentials) {
     for (const one of res) if (Array.isArray(one) && one[0]) devices.push(one[0]);
   }
 
+  // Who is in the truck, as Geotab has it. DeviceStatusInfo carries the driver
+  // the unit is currently assigned to; "UnknownDriverId" is its way of saying
+  // nobody is logged in, which is a real answer and not a missing one.
+  const driverIds = [...new Set((statuses || [])
+    .map((s) => driverIdOf(s))
+    .filter((id) => id && id !== UNKNOWN_DRIVER_ID))];
+
+  // Most of them are in the User list already fetched above. The rest are asked
+  // for by id, for the same reason the devices are: that list is subject to
+  // Geotab's 5000-record truncation, so a driver missing from it must not read
+  // as a truck with nobody in it.
+  const driverNames = new Map();
+  for (const user of users || []) {
+    if (user?.id) driverNames.set(user.id, driverDisplayName(user));
+  }
+  const unresolved = driverIds.filter((id) => !driverNames.has(id));
+  for (let i = 0; i < unresolved.length; i += BATCH) {
+    const chunk = unresolved.slice(i, i + BATCH);
+    const calls = chunk.map((id) => ({
+      method: "Get",
+      params: { typeName: "User", search: { id }, credentials: auth.credentials }
+    }));
+    let res;
+    try {
+      res = await geotabCallWithRetry("ExecuteMultiCall", {
+        calls, credentials: auth.credentials
+      }, { retries: 1, delayMs: 600, server });
+    } catch (_) {
+      break;   // a name is a nicety; positions are the point of this call
+    }
+    if (!Array.isArray(res)) break;
+    for (const one of res) {
+      const u = Array.isArray(one) ? one[0] : null;
+      if (u?.id) driverNames.set(u.id, driverDisplayName(u));
+    }
+  }
+
   return {
     devices: devices.map((d) => ({
       id: d.id,
@@ -920,14 +957,34 @@ export async function getVehiclePositions(credentials) {
       licensePlate: d.licensePlate || "",
       activeTo: d.activeTo || null
     })),
-    statuses: (statuses || []).map((s) => ({
-      device: { id: s.device?.id || s.deviceId || "" },
-      latitude: s.latitude,
-      longitude: s.longitude,
-      dateTime: s.dateTime || null,
-      isDeviceCommunicating: s.isDeviceCommunicating
-    }))
+    statuses: (statuses || []).map((s) => {
+      const driverId = driverIdOf(s);
+      return {
+        device: { id: s.device?.id || s.deviceId || "" },
+        latitude: s.latitude,
+        longitude: s.longitude,
+        dateTime: s.dateTime || null,
+        isDeviceCommunicating: s.isDeviceCommunicating,
+        driverId: driverId || "",
+        // "" means Geotab did not say; a logged-out unit is reported as such,
+        // so the board can tell "nobody in it" from "we do not know".
+        driverName: !driverId ? ""
+          : driverId === UNKNOWN_DRIVER_ID ? ""
+          : (driverNames.get(driverId) || ""),
+        driverKnown: Boolean(driverId),
+      };
+    })
   };
+}
+
+// Geotab's sentinel for "no driver logged in on this unit".
+const UNKNOWN_DRIVER_ID = "UnknownDriverId";
+
+function driverIdOf(status) {
+  const d = status?.driver;
+  if (!d) return "";
+  if (typeof d === "string") return d;
+  return String(d.id || "");
 }
 
 // Exactly what Geotab answers for one driver's duty status logs, unfiltered.
