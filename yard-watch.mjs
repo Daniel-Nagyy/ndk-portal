@@ -25,6 +25,7 @@ import { listAccounts, getAccountCredentials, getRecaps, isDriverMuted } from ".
 import { yardForAccount } from "./yard-cache.mjs";
 import { yardAlertsFor, yardAlertMessage, yardAlertKey, TRUCK_SWAP } from "./yard-alerts.mjs";
 import { notifyAccount } from "./notify.mjs";
+import { truckAlertsToFocusGroup } from "./fleet-config.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const OUT_DIR = join(here, "standalone");
@@ -111,13 +112,18 @@ export async function alertOnYardMismatches(account, now = Date.now()) {
     alertedAt.set(key, now);
 
     const { title, body, telegramText } = yardAlertMessage(alert, account.name);
+    // Every fleet's main notifications chat gets these. Whether they also go to
+    // the focus group is the fleet's call: Ezer keeps its focus group for the
+    // Netradyne events a safety manager has to act on within the hour, and a
+    // truck swap sitting among them makes the whole group easier to ignore.
+    const focus = truckAlertsToFocusGroup(account);
     await notifyAccount(account.id, {
       title, body,
       tag: key,
       critical: alert.kind !== TRUCK_SWAP,
       url: "/index.html",
       telegramText,
-      telegramFocus: true,
+      telegramFocus: focus,
       kind: alert.kind,
       severity: alert.kind === TRUCK_SWAP ? "warning" : "critical",
       meta: {

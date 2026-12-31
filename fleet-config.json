@@ -1,0 +1,29 @@
+{
+  "_comment": [
+    "Per-fleet settings that are not secrets, so they live in the repo and deploy",
+    "with it rather than as a Railway variable. Edit this file, commit, push.",
+    "",
+    "A fleet is matched on its account id, its slug, or its name -- compared with",
+    "case and punctuation ignored, and the name matched if it CONTAINS the key.",
+    "That is how 'ezer' finds an account called 'Ezer Transport' without anyone",
+    "having to look its id up.",
+    "",
+    "yards:         the Geotab zones that are this fleet's own yards. Setting it",
+    "               means these are ALL of them: no other zone counts, whatever it",
+    "               is called. Write 'ZONE' to show the zone's own name, or",
+    "               'ZONE=Label' to show the label instead.",
+    "truckAlerts.focusGroup:",
+    "               whether 'different truck than assigned' and 'not logged into",
+    "               Geotab' go to the focus group as well as the main chat. The",
+    "               main notifications chat always gets them."
+  ],
+
+  "triple j": {
+    "yards": ["MGE45", "CLT41"],
+    "truckAlerts": { "focusGroup": true }
+  },
+
+  "ezer": {
+    "truckAlerts": { "focusGroup": false }
+  }
+}

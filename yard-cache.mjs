@@ -10,7 +10,8 @@
 // Nothing here retries. A credential error is returned as it is, so the
 // two-strike auth block in geotab.mjs stays the only thing counting failures.
 import { readFileSync } from "node:fs";
-import { getAccountCredentials } from "./db.mjs";
+import { getAccountCredentials, getAccount } from "./db.mjs";
+import { fleetYards } from "./fleet-config.mjs";
 import { getZones, getVehiclePositions, simplifyError } from "./geotab.mjs";
 import { isYardZone } from "./yard.mjs";
 import { yardStatusByTruck } from "./yard-status.mjs";
@@ -18,30 +19,44 @@ import { yardStatusByTruck } from "./yard-status.mjs";
 // Yards this fleet actually uses, when their Geotab names do not say so.
 //
 // isYardZone() recognises a zone called "Home yard", but a real yard is just as
-// often its site code -- "CLT41", "ATL40" -- which no pattern can tell from a
-// customer's warehouse. So the fleet names its own, and may give each one the
-// word the office uses for it, which is what the board shows:
+// often its site code -- "CLT41", "MGE45" -- which no pattern can tell from a
+// customer's warehouse. So the fleet lists its own, in fleet-config.json:
 //
-//   YARD_ZONES="Home yard=MGE45, CLT41=CLT41"
+//   "triple j": { "yards": ["MGE45", "CLT41"] }
 //
-// The part before "=" is the Geotab zone name, matched exactly but ignoring
-// case and outside spacing. The part after is optional and is only a label.
+// A yard may be written "ZONE" or "ZONE=Label"; the label is what the board
+// shows, for a fleet whose Geotab name is not the one the office uses.
 //
-// Setting it is also a statement that these are ALL the yards: when it is set,
-// nothing else counts, whatever its name or type. Triple J runs two yards and
-// its Geotab database is Amazon's, which is full of zones called things like
-// "MDW5-OSY1-NODE" that the pattern reads as yards -- so a board built on the
-// patterns reported trucks as parked at home while they sat at a delivery
-// node. The fleet's own list is the one that is right.
+// Listing them is also a statement that these are ALL the yards: when a fleet
+// has a list, nothing else counts, whatever its name or type. Triple J runs two
+// yards and its Geotab database is Amazon's, which is full of zones called
+// things like "MDW5-OSY1-NODE" that the pattern reads as yards -- so a board
+// built on the patterns reported trucks as parked at home while they sat at a
+// delivery node. The fleet's own list is the one that is right.
+//
+// YARD_ZONES is still read for a fleet that has no list of its own, so an
+// existing deployment does not lose its yards the day this ships.
 export function parseYardZones(raw = process.env.YARD_ZONES || "") {
+  return yardZoneMap(String(raw).split(","));
+}
+
+export function yardZoneMap(pieces) {
   const byName = new Map();
-  for (const piece of String(raw).split(",")) {
-    const [name, label] = piece.split("=");
+  for (const piece of pieces || []) {
+    const [name, label] = String(piece).split("=");
     const key = String(name || "").trim().toLowerCase();
     if (!key) continue;
     byName.set(key, String(label || "").trim());
   }
   return byName;
+}
+
+// This account's yards: its own list first, the YARD_ZONES fallback second.
+export function yardZonesForAccount(accountId) {
+  let account = null;
+  try { account = getAccount(accountId); } catch (_) { account = null; }
+  const own = fleetYards(account || accountId);
+  return own.length ? yardZoneMap(own) : parseYardZones();
 }
 
 const TTL_MS = Number(process.env.YARD_CACHE_TTL_MS || 90_000);
@@ -115,7 +130,7 @@ export async function yardForAccount(accountId, { force = false } = {}) {
       // The fleet's own list when it has one, the name and type patterns
       // otherwise. The label replaces the Geotab name on the board, so a
       // dispatcher reads "at MGE45" rather than Geotab's "Home yard".
-      const named = parseYardZones();
+      const named = yardZonesForAccount(accountId);
       const zones = zonesAll
         .filter((z) => named.size
           ? named.has(String(z?.name || "").trim().toLowerCase())
@@ -129,7 +144,8 @@ export async function yardForAccount(accountId, { force = false } = {}) {
           ok: false,
           error: "No Geotab zone looks like a yard. Either name one with \u201cyard\u201d, \u201cdomicile\u201d "
             + "or \u201cterminal\u201d in it, set its zone type to Home, or list the ones you use in "
-            + "YARD_ZONES (for example: YARD_ZONES=\"Home yard=MGE45, CLT41=CLT41\").",
+            + "fleet-config.json under this fleet\u2019s name "
+            + "(for example: \"yards\": [\"MGE45\", \"CLT41\"]).",
           zonesSeen: zonesAll.map((z) => z.name || "(unnamed)"),
         };
       }
