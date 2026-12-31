@@ -1,15 +1,17 @@
 // yard-access.mjs — which accounts have the Yard page.
 //
-// Rolled out to Triple J dispatch first, so that is the default rather than
-// every account: a fleet whose Geotab zones are not named yet would otherwise
-// get a page that only ever says "no yard zones looked like a yard".
+// Every account, after the rollout to Triple J held up. An account whose
+// Geotab zones are not named as yards still gets the page; it says so on the
+// page and names the zones Geotab returned, which is the thing that tells you
+// what to put in YARD_ZONES.
 //
-// Widen it with a comma-separated list of account ids, or "*" for everyone:
+// Narrow it with a comma-separated list of account ids:
 //   YARD_ACCOUNTS=triple-j,mgi-transportation
 //
-// Naming a list REPLACES the default; it does not add to it.
+// Naming a list REPLACES the default; it does not add to it. "*" is every
+// account, which is what the default already is.
 export function yardAccounts(raw = process.env.YARD_ACCOUNTS) {
-  return String(raw ?? "triple-j")
+  return String(raw ?? "*")
     .split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
 }
 

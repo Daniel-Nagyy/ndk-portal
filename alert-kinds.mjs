@@ -22,6 +22,8 @@ export const ALERT_KINDS = {
   "tour-offduty": { label: "Off duty at a stop", group: "tour" },
   "tour-stopped": { label: "Stopped outside a site", group: "tour" },
   bobtail: { label: "Bobtail to clear", group: "yard" },
+  "truck-swap": { label: "Different truck than assigned", group: "yard" },
+  "truck-nologin": { label: "Not logged into Geotab", group: "yard" },
   arrival: { label: "Arrival", group: "tour" },
   departure: { label: "Departure", group: "tour" },
   late: { label: "Late", group: "tour" },
@@ -52,6 +54,10 @@ const KIND_PRIORITY = {
   "tour-offduty": 1,
   "tour-stopped": 2,
   bobtail: 3,
+  // Above a Netradyne event: a driver whose hours are going nowhere, or who is
+  // in a truck nobody is tracking, has to be fixed while he is still reachable.
+  "truck-nologin": 3,
+  "truck-swap": 4,
   netradyne: 4,
   late: 5,
   system: 6,

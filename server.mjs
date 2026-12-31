@@ -1329,6 +1329,9 @@ const SLOT_ACCOUNTS = (process.env.DRIVER_SLOTS_ACCOUNTS || '')
           blocks,
           assignments,
           recaps,
+          // The yards this account has, so the picker keeps offering one that
+          // is simply empty right now.
+          yards: yardState.ok ? (yardState.zones || []) : [],
         });
 
         sendJson(200, {

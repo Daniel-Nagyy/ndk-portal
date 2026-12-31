@@ -92,7 +92,7 @@ function driversOf(block) {
 // Everything the filter bar can offer, derived from the fleet rather than a
 // hard-coded list, so a make nobody has does not appear as a dead option and a
 // new one shows up without a code change.
-function buildFacets(rows) {
+function buildFacets(rows, knownYards = []) {
   const add = (set, value) => {
     const text = String(value || "").trim();
     if (text) set.add(text);
@@ -101,7 +101,11 @@ function buildFacets(rows) {
   const fuels = new Set();
   const types = new Set();
   const bodies = new Set();
-  const yards = new Set();
+  // The yards this fleet HAS, not the ones that happen to have a truck in
+  // them right now. Deriving them from the rows made CLT41 disappear from the
+  // picker on an evening when everything was at MGE45, which reads as the yard
+  // having been removed rather than being empty.
+  const yards = new Set(knownYards.map((y) => String(y || "").trim()).filter(Boolean));
 
   for (const row of rows) {
     add(makes, row.make);
@@ -121,6 +125,7 @@ export function buildYardBoard({
   blocks = [],
   assignments = {},
   recaps = [],
+  yards = [],
   now = Date.now(),
 } = {}) {
   const byTruck = yardStatus.byTruck || {};
@@ -225,7 +230,11 @@ export function buildYardBoard({
     total: rows.length,
   };
 
-  return { rows, counts, facets: buildFacets(rows), generatedAt: new Date(now).toISOString() };
+  return {
+    rows, counts,
+    facets: buildFacets(rows, yards.length ? yards : (yardStatus.zones || [])),
+    generatedAt: new Date(now).toISOString(),
+  };
 }
 
 // Here first, then whoever arrives soonest. A truck with no ETA is not "soon",

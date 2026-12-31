@@ -5693,6 +5693,11 @@ tr:has(.hos-badge-short) { background: rgba(255, 77, 94, .07); }
   outline: 0;
 }
 
+/* The two checkboxes share a line of their own. Left in the main run they
+   were squeezed against the search box, which grows to fill the row, and the
+   second one ended up half off the edge on a narrow window. */
+.yard-checks { display: flex; flex-wrap: wrap; gap: 18px; width: 100%; }
+
 .yard-check {
   display: flex;
   align-items: center;

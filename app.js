@@ -1735,8 +1735,12 @@ setInterval(() => { if (session) refreshAllData(false); }, 90000);
   let yardLoading = false;
   let yardLoadedOnce = false;
   let yardError = null;
-  let yardFilter = { yard: "", fuel: "", make: "", type: "", body: "", presence: "", search: "", traits: [] };
+  let yardFilter = { yard: "", fuel: "", make: "", body: "", presence: "", search: "", traits: [] };
   let yardDispatchableOnly = false;
+  // "Available" is about the truck, not where it is: a good truck two hours
+  // away is still available, a broken one in the yard is not. That is the
+  // difference from "ready to dispatch", which is both.
+  let yardAvailableOnly = false;
   let yardSort = "default";
   let yardPreserveSearchFocus = false;
 
@@ -6567,8 +6571,8 @@ ${lowFuelLine}
       if (f.presence && want(row.presence) !== want(f.presence)) return false;
       if (f.make && want(row.make) !== want(f.make)) return false;
       if (f.fuel && want(row.fuel) !== want(f.fuel)) return false;
-      if (f.type && want(row.vehicleType) !== want(f.type)) return false;
       if (f.body && want(row.body) !== want(f.body)) return false;
+      if (yardAvailableOnly && row.outOfService) return false;
       if (yardDispatchableOnly && !row.dispatchable) return false;
       if (f.traits.length && !f.traits.every((t) => row.traits && row.traits[t])) return false;
       if (f.search) {
@@ -6668,8 +6672,6 @@ ${lowFuelLine}
             <select data-yard-filter="fuel"><option value="">Any fuel</option>${opts(facets.fuels, yardFilter.fuel)}</select></label>
           <label class="yard-field"><span>Make</span>
             <select data-yard-filter="make"><option value="">Any make</option>${opts(facets.makes, yardFilter.make)}</select></label>
-          <label class="yard-field"><span>Type</span>
-            <select data-yard-filter="type"><option value="">Any type</option>${opts(facets.types, yardFilter.type)}</select></label>
           <label class="yard-field"><span>Body</span>
             <select data-yard-filter="body"><option value="">Any body</option>${opts(facets.bodies, yardFilter.body)}</select></label>
           <label class="yard-field"><span>Where</span>
@@ -6689,16 +6691,23 @@ ${lowFuelLine}
           <label class="yard-field grow"><span>Search</span>
             <input type="search" data-yard-search placeholder="Truck, driver, block, note"
                    value="${escapeHtml(yardFilter.search)}"></label>
-          <label class="yard-check">
-            <input type="checkbox" data-yard-dispatchable ${yardDispatchableOnly ? "checked" : ""}>
-            Ready to dispatch only
-          </label>
+          <div class="yard-checks">
+            <label class="yard-check">
+              <input type="checkbox" data-yard-available ${yardAvailableOnly ? "checked" : ""}>
+              Available trucks only
+            </label>
+            <label class="yard-check">
+              <input type="checkbox" data-yard-dispatchable ${yardDispatchableOnly ? "checked" : ""}>
+              Ready to dispatch only
+            </label>
+          </div>
           <div class="yard-chips">
             ${YARD_TRAIT_CHIPS.map(([key, label]) => `
               <button type="button" class="chip ${yardFilter.traits.includes(key) ? "on" : ""}"
                       data-action="yard-trait" data-trait="${key}">${label}</button>`).join("")}
-            ${(yardFilter.yard || yardFilter.fuel || yardFilter.make || yardFilter.type || yardFilter.body
-              || yardFilter.presence || yardFilter.search || yardFilter.traits.length || yardDispatchableOnly)
+            ${(yardFilter.yard || yardFilter.fuel || yardFilter.make || yardFilter.body
+              || yardFilter.presence || yardFilter.search || yardFilter.traits.length
+              || yardDispatchableOnly || yardAvailableOnly)
               ? `<button type="button" class="chip clear" data-action="yard-clear">Clear filters</button>` : ""}
           </div>
         </div>
@@ -8441,8 +8450,9 @@ if (recapToggle) {
         return;
       }
       case "yard-clear": {
-        yardFilter = { yard: "", fuel: "", make: "", type: "", body: "", presence: "", search: "", traits: [] };
+        yardFilter = { yard: "", fuel: "", make: "", body: "", presence: "", search: "", traits: [] };
         yardDispatchableOnly = false;
+        yardAvailableOnly = false;
         render();
         return;
       }
@@ -8783,6 +8793,11 @@ case "hos-close-filters":
     }
     if (event.target.closest("[data-yard-sort]")) {
       yardSort = event.target.value;
+      render();
+      return;
+    }
+    if (event.target.closest("[data-yard-available]")) {
+      yardAvailableOnly = event.target.checked;
       render();
       return;
     }

@@ -21,8 +21,10 @@
 import { writeFileSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { listAccounts, getAccountCredentials } from "./db.mjs";
+import { listAccounts, getAccountCredentials, getRecaps, isDriverMuted } from "./db.mjs";
 import { yardForAccount } from "./yard-cache.mjs";
+import { yardAlertsFor, yardAlertMessage, yardAlertKey, TRUCK_SWAP } from "./yard-alerts.mjs";
+import { notifyAccount } from "./notify.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const OUT_DIR = join(here, "standalone");
@@ -30,6 +32,12 @@ const OUT_DIR = join(here, "standalone");
 // Five minutes. A truck does not arrive and leave inside one, and it keeps the
 // extra Geotab traffic to roughly a tenth of what the HOS engine already makes.
 const EVERY_MS = Number(process.env.YARD_SNAPSHOT_MS || 5 * 60_000);
+
+// Re-alerting about the same driver in the same wrong truck every five
+// minutes is how a focus group gets muted. Long, because neither situation
+// resolves quickly: the driver has to come back in to fix either one.
+const ALERT_COOLDOWN_MS = Number(process.env.YARD_ALERT_COOLDOWN_MS ?? 4 * 60 * 60 * 1000);
+const alertedAt = new Map();
 
 export function yardSnapshotPath(accountId, primary = false) {
   return join(OUT_DIR, primary ? "yard-status.json" : `yard-status.${accountId}.json`);
@@ -68,6 +76,64 @@ export async function writeYardSnapshot(accountId, { primary = false } = {}) {
   return { ok: true, counts: snapshot.counts };
 }
 
+// "2026-12-30" shifted by whole days.
+function shiftDay(iso, n) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ""));
+  if (!m) return iso;
+  return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + n))
+    .toISOString().slice(0, 10);
+}
+
+// A driver in the wrong truck, or in no truck Geotab knows about. Reads the
+// positions the snapshot pass just fetched -- the cache is seconds old, so
+// this costs no extra Geotab call.
+export async function alertOnYardMismatches(account, now = Date.now()) {
+  if (process.env.YARD_MISMATCH_ALERTS === "0") return 0;
+
+  const reading = await yardForAccount(account.id);
+  if (!reading.ok || reading.stale) return 0;   // never alert off an old reading
+
+  const today = new Date(now - new Date(now).getTimezoneOffset() * 60000)
+    .toISOString().slice(0, 10);
+  const days = new Set([shiftDay(today, -1), today]);
+  const recaps = getRecaps(account.id).filter((r) => days.has(r.dailyDate));
+  if (!recaps.length) return 0;
+
+  const alerts = yardAlertsFor({ byTruck: reading.byTruck, recaps, now });
+  let sent = 0;
+
+  for (const alert of alerts) {
+    // A muted driver is muted here too, the same as for his HOS clock.
+    if (isDriverMuted(account.id, alert.driver)) continue;
+
+    const key = yardAlertKey(account.id, alert);
+    if (now - (alertedAt.get(key) || 0) < ALERT_COOLDOWN_MS) continue;
+    alertedAt.set(key, now);
+
+    const { title, body, telegramText } = yardAlertMessage(alert, account.name);
+    await notifyAccount(account.id, {
+      title, body,
+      tag: key,
+      critical: alert.kind !== TRUCK_SWAP,
+      url: "/index.html",
+      telegramText,
+      telegramFocus: true,
+      kind: alert.kind,
+      severity: alert.kind === TRUCK_SWAP ? "warning" : "critical",
+      meta: {
+        driver: alert.driver,
+        assignedTruck: alert.assignedTruck,
+        actualTruck: alert.actualTruck || null,
+        blockId: alert.blockId || null,
+        recapId: alert.recapId || null,
+        account: account.name,
+      },
+    });
+    sent += 1;
+  }
+  return sent;
+}
+
 export function startYardWatch() {
   if (EVERY_MS <= 0) {
     console.log("Yard watch disabled (YARD_SNAPSHOT_MS=0)");
@@ -89,7 +155,17 @@ export function startYardWatch() {
     for (const account of accounts) {
       try {
         const r = await writeYardSnapshot(account.id, { primary: account.id === primaryId });
-        if (!r.ok) console.warn(`Yard watch [${account.name || account.id}]: ${r.error}`);
+        if (!r.ok) {
+          console.warn(`Yard watch [${account.name || account.id}]: ${r.error}`);
+          continue;
+        }
+        // Alerting must never take the snapshot down with it: the standalone
+        // board depends on that file being written.
+        try {
+          await alertOnYardMismatches(account);
+        } catch (error) {
+          console.warn(`Yard alerts [${account.name || account.id}] failed:`, error.message || error);
+        }
       } catch (error) {
         console.warn(`Yard watch [${account.name || account.id}] failed:`, error.message || error);
       }
