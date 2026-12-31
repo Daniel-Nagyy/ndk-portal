@@ -3,9 +3,9 @@
 // (railway ssh), where DB_PATH points at the production database.
 //
 //   node scripts/provider-creds.mjs status
-//   node scripts/provider-creds.mjs set <accountId> geotab    <password> [--username=<user>]
+//   node scripts/provider-creds.mjs set <accountId> geotab    <password> [--username=<user>] [--database=<db>] [--server=<host>]
 //   node scripts/provider-creds.mjs set <accountId> netradyne <password> [--email=<login>]
-//   node scripts/provider-creds.mjs unblock <accountId> [geotab|netradyne]
+//   node scripts/provider-creds.mjs unblock <accountId|all> [geotab|netradyne]
 //
 // "set" also clears that provider's block, so polling resumes immediately.
 //
@@ -40,9 +40,9 @@ function usage(msg) {
   if (msg) console.error(`Error: ${msg}\n`);
   console.error(`Usage:
   node scripts/provider-creds.mjs status
-  node scripts/provider-creds.mjs set <accountId> geotab    <password> [--username=<user>]
+  node scripts/provider-creds.mjs set <accountId> geotab    <password> [--username=<user>] [--database=<db>] [--server=<host>]
   node scripts/provider-creds.mjs set <accountId> netradyne <password> [--email=<login>]
-  node scripts/provider-creds.mjs unblock <accountId> [geotab|netradyne]
+  node scripts/provider-creds.mjs unblock <accountId|all> [geotab|netradyne]
 
 Quote the password in single quotes -- characters like < % $ ! are shell syntax
 otherwise, and a mangled password counts as a rejected login.
@@ -100,12 +100,25 @@ if (cmd === "set") {
       + `  Pass it: node scripts/provider-creds.mjs set ${accountId} ${provider} '<password>' --${loginFlag}=<value>`
     );
   }
+  // Same reasoning for the database. Geotab needs server + database + username
+  // + password; storing three of the four is the half-credential state above,
+  // and authenticate() cannot tell it apart from a wrong password.
+  const database = isGeotab ? flags.database : null;
+  const server = isGeotab ? flags.server : null;
+  if (isGeotab && !database && !before.geotab.database) {
+    usage(
+      `${account.name} has no geotab database stored, so a password alone cannot work.\n`
+      + `  Pass it: node scripts/provider-creds.mjs set ${accountId} geotab '<password>' --username=<user> --database=<db>`
+    );
+  }
 
   const update = isGeotab ? { geotabPassword: password } : { netradynePassword: password };
   if (login) {
     if (isGeotab) update.geotabUsername = login;
     else update.netradyneEmail = login;
   }
+  if (database) update.geotabDatabase = database;
+  if (server) update.geotabServer = server;
 
   updateAccount(accountId, update);
   // Clear the breaker AFTER the write, and for geotab against the ref the
@@ -119,20 +132,48 @@ if (cmd === "set") {
   const changedLogin = login && login !== storedLogin;
   console.log(`${provider} password updated for ${account.name} (${accountId}); login block cleared.`);
   console.log(`   ${loginFlag}: ${login || storedLogin}${changedLogin ? " (changed)" : " (unchanged)"}`);
+  if (isGeotab) {
+    const after = getAccountCredentials(accountId);
+    console.log(`   database: ${after.geotab.database}${database ? " (changed)" : " (unchanged)"}`);
+    console.log(`   server:   ${after.geotab.server || "my.geotab.com"}${server ? " (changed)" : " (unchanged)"}`);
+  }
   console.log("Polling retries on the next cycle. Verify with scripts/verify-geotab.mjs or verify-netradyne.mjs.");
   process.exit(0);
 }
 
 if (cmd === "unblock") {
-  if (!accountId) usage("unblock needs <accountId>");
-  const account = getAccount(accountId);
-  if (!account) usage(`no account with id "${accountId}"`);
-  const c = getAccountCredentials(accountId);
+  if (!accountId) usage("unblock needs <accountId> or 'all'");
+
+  // "all" so a board-wide outage can be cleared in one command instead of four
+  // retyped account ids, where a typo silently leaves one account dark.
+  const accounts = accountId === "all"
+    ? listAccounts()
+    : [getAccount(accountId)].filter(Boolean);
+  if (!accounts.length) usage(`no account with id "${accountId}"`);
+
   const targets = provider ? [provider] : PROVIDERS;
   for (const p of targets) {
     if (!PROVIDERS.includes(p)) usage(`provider must be one of: ${PROVIDERS.join(", ")}`);
-    clearAuthFailure(p, p === "geotab" ? geotabRef(c) : accountId);
-    console.log(`${p} block cleared for ${account.name}.`);
+  }
+
+  for (const account of accounts) {
+    const c = getAccountCredentials(account.id);
+    for (const p of targets) {
+      // Skip what is not configured: clearing it says "cleared" about a
+      // credential that does not exist, which reads as a fixed account.
+      if (p === "geotab" && !(c && c.geotab && c.geotab.database && c.geotab.username)) {
+        console.log(`${p.padEnd(10)} ${account.name}: not configured, nothing to clear`);
+        continue;
+      }
+      // getAccountCredentials always returns both provider objects, so test a
+      // field inside them: the object itself is truthy even when unconfigured.
+      if (p === "netradyne" && !(c && c.netradyne && c.netradyne.email)) {
+        console.log(`${p.padEnd(10)} ${account.name}: not configured, nothing to clear`);
+        continue;
+      }
+      clearAuthFailure(p, p === "geotab" ? geotabRef(c) : account.id);
+      console.log(`${p.padEnd(10)} ${account.name}: block cleared`);
+    }
   }
   console.log("NOTE: this only resets our counter. If the provider locked the account, unlock it there first,");
   console.log("or the next attempt fails again and re-blocks.");

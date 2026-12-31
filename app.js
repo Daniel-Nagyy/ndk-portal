@@ -15,6 +15,7 @@
     'owner-overview': '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>',
     'netradyne-dashboard': '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>',
     'owner-issues': '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+    'yard': '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20V9l9-5 9 5v11"/><path d="M3 20h18"/><rect x="7" y="13" width="4" height="7"/><rect x="13" y="13" width="4" height="4"/></svg>',
     'truck-assign': '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2h6v3H9z"/><path d="M15 3.5h2a2 2 0 0 1 2 2V20a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5.5a2 2 0 0 1 2-2h2"/><path d="M8.5 13.5l2.5 2.5 4.5-5"/></svg>',
     'truck-tracker': '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>',
     'my-shifts': '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>',
@@ -1725,6 +1726,39 @@ setInterval(() => { if (session) refreshAllData(false); }, 90000);
     }
   }
 
+  // ---------- Yard (what is here now, what is coming back) ----------
+  //
+  // All filtering happens here in the browser against the rows the server
+  // already sent, so changing a filter is instant and never touches Geotab.
+  // Only the Refresh button asks for new positions.
+  let yardBoard = null;
+  let yardLoading = false;
+  let yardLoadedOnce = false;
+  let yardError = null;
+  let yardFilter = { yard: "", fuel: "", make: "", type: "", body: "", presence: "", search: "", traits: [] };
+  let yardDispatchableOnly = false;
+  let yardSort = "default";
+  let yardPreserveSearchFocus = false;
+
+  async function loadYardBoard({ refresh = false } = {}) {
+    yardLoading = true;
+    yardError = null;
+    if (refresh) render();
+    try {
+      const params = new URLSearchParams();
+      if (refresh) params.set("refresh", "1");
+      const res = await fetch(`/api/yard/board?${params}`, { credentials: "same-origin" });
+      const data = await res.json();
+      if (!data || !data.success) throw new Error((data && data.error) || `HTTP ${res.status}`);
+      yardBoard = data;
+    } catch (error) {
+      yardError = String((error && error.message) || error);
+    } finally {
+      yardLoading = false;
+      render();
+    }
+  }
+
   async function loadTruckAssignBoard({ refreshYard = false } = {}) {
     taLoading = !taBoard;
     const params = new URLSearchParams();
@@ -1873,6 +1907,17 @@ setInterval(() => { if (session) refreshAllData(false); }, 90000);
 
   // Dispatchers, managers and superadmins. The server enforces this as well;
   // this only keeps the page out of the menu.
+  // Set from /api/me and from the login response. The server decides which
+  // accounts have the Yard page (YARD_ACCOUNTS); this only hides a nav entry
+  // that would 403 anyway, so a stale `true` here is a dead link, never access.
+  let yardEnabled = false;
+
+  function canSeeYard(user) {
+    if (!yardEnabled) return false;
+    if (!user) return false;
+    return ["dispatcher", "manager", "owner", "superadmin"].includes(user.serverRole || user.role);
+  }
+
   function canSeeTruckAssign(user) {
     if (!TRUCK_ASSIGN_VISIBLE) return false;
     if (!user) return false;
@@ -2031,6 +2076,7 @@ setInterval(() => { if (session) refreshAllData(false); }, 90000);
       const res = await fetch("/api/me", { credentials: "same-origin" });
       const data = await res.json();
       if (data.success && data.user) {
+        yardEnabled = data.yardEnabled === true;
         const appUser = applyServerUser(data.user, data.account);
         session = { userId: appUser.id };
         currentView = defaultView(appUser);
@@ -4024,6 +4070,17 @@ const parsed = parseNetradynePaste(text, clientId);
       }
       ownerHosPreserveSearchFocus = false;
     }
+    // Re-rendering the whole page on every keystroke drops the caret; put it
+    // back where it was, as the HOS search already does.
+    if (yardPreserveSearchFocus && currentView === "yard") {
+      const yardInput = document.querySelector("[data-yard-search]");
+      if (yardInput) {
+        yardInput.focus();
+        const end = yardInput.value.length;
+        yardInput.setSelectionRange(end, end);
+      }
+      yardPreserveSearchFocus = false;
+    }
   }
 
   function renderLogin() {
@@ -4163,6 +4220,7 @@ function renderTopbar(user) {
         { id: "clients", label: "Clients", icon: "clients" },
         { id: "announcements", label: "Announcements", icon: "announcements" },
         ...(canSeeTruckAssign(getCurrentUser()) ? [{ id: "truck-assign", label: "Truck Assignment", icon: "truck-assign" }] : []),
+        ...(canSeeYard(getCurrentUser()) ? [{ id: "yard", label: "Yard", icon: "yard" }] : []),
         ...shared,
       ];
     }
@@ -4175,6 +4233,7 @@ function renderTopbar(user) {
         { id: "netradyne-recap", label: "Netradyne Recap", icon: "netradyne-recap" },
         { id: "dispute-tracker", label: "Dispute Tracker", icon: "dispute-tracker" },
         { id: "truck-tracker", label: "Truck Tracker", icon: "truck-tracker" },
+        ...(canSeeYard(getCurrentUser()) ? [{ id: "yard", label: "Yard", icon: "yard" }] : []),
       ];
     }
     return [
@@ -4188,6 +4247,7 @@ function renderTopbar(user) {
       ...(canSeeDriverSlots(getCurrentUser()) ? [{ id: "driver-slots", label: "Driver Slots", icon: "drivers" }] : []),
       { id: "truck-tracker", label: "Truck Tracker", icon: "truck-tracker" },
       ...(canSeeTruckAssign(getCurrentUser()) ? [{ id: "truck-assign", label: "Truck Assignment", icon: "truck-assign" }] : []),
+      ...(canSeeYard(getCurrentUser()) ? [{ id: "yard", label: "Yard", icon: "yard" }] : []),
       ...shared,
     ];
   }
@@ -4240,6 +4300,7 @@ function renderTopbar(user) {
       if (!canSeeTruckAssign(user)) return renderAdminDashboard(user);
       return renderTruckAssign(user);
     }
+    if (currentView === "yard") return renderYardPage(user);
     if (currentView === "truck-tracker") return renderTruckTracker(user);
     if (currentView === "settings") return renderSettings(user);
     return renderAdminDashboard(user);
@@ -6466,6 +6527,240 @@ ${lowFuelLine}
   }
 
 
+  // ---------------------------------------------------------------- Yard page
+
+  // "in 2h 15m" / "25m ago". A dispatcher reads the gap, not the clock.
+  function yardGapLabel(minutes) {
+    if (minutes == null) return "";
+    const abs = Math.abs(minutes);
+    const h = Math.floor(abs / 60);
+    const m = abs % 60;
+    const span = h ? (m ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
+    return minutes < 0 ? `${span} ago` : `in ${span}`;
+  }
+
+  function yardClock(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })
+      + (d.toDateString() === new Date().toDateString() ? "" : ` ${d.toLocaleDateString([], { month: "short", day: "numeric" })}`);
+  }
+
+  function yardVisibleRows() {
+    const rows = (yardBoard && yardBoard.rows) || [];
+    const want = (v) => String(v || "").trim().toLowerCase();
+    const f = yardFilter;
+
+    let out = rows.filter((row) => {
+      if (f.yard && want(row.zone) !== want(f.yard)) return false;
+      if (f.presence && want(row.presence) !== want(f.presence)) return false;
+      if (f.make && want(row.make) !== want(f.make)) return false;
+      if (f.fuel && want(row.fuel) !== want(f.fuel)) return false;
+      if (f.type && want(row.vehicleType) !== want(f.type)) return false;
+      if (f.body && want(row.body) !== want(f.body)) return false;
+      if (yardDispatchableOnly && !row.dispatchable) return false;
+      if (f.traits.length && !f.traits.every((t) => row.traits && row.traits[t])) return false;
+      if (f.search) {
+        const hay = [row.truck, row.make, row.fuel, row.body, row.vehicleType,
+          row.category, row.zone, row.blockId, row.blockDrivers, row.notes].join(" ").toLowerCase();
+        if (!hay.includes(want(f.search))) return false;
+      }
+      return true;
+    });
+
+    if (yardSort === "eta") {
+      out = [...out].sort((a, b) => {
+        const ea = a.etaMinutes, eb = b.etaMinutes;
+        if (ea == null && eb == null) return 0;
+        if (ea == null) return 1;
+        if (eb == null) return -1;
+        return ea - eb;
+      });
+    } else if (yardSort === "truck") {
+      out = [...out].sort((a, b) => {
+        const na = Number(a.truck), nb = Number(b.truck);
+        if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+        return String(a.truck).localeCompare(String(b.truck));
+      });
+    }
+    return out;
+  }
+
+  const YARD_TRAIT_CHIPS = [
+    ["cng", "CNG"], ["diesel", "Diesel"], ["kenworth", "Kenworth"],
+    ["freightliner", "Freightliner"], ["volvo", "Volvo"],
+    ["sleeper", "Sleeper"], ["daycab", "Day cab"],
+  ];
+
+  function renderYardPage(user) {
+    if (!yardLoadedOnce) {
+      yardLoadedOnce = true;
+      window.setTimeout(loadYardBoard, 0);
+    }
+
+    const board = yardBoard;
+    const counts = (board && board.counts) || {};
+    const facets = (board && board.facets) || { makes: [], fuels: [], types: [], bodies: [], yards: [] };
+    const positions = (board && board.positions) || {};
+
+    const header = `
+      <div class="section-title">
+        <div>
+          <h2>Yard</h2>
+          <p>What is parked in the yard right now, and which trucks are due back next.</p>
+        </div>
+        <div class="actions-row">
+          <button class="btn btn-secondary ${yardLoading ? "is-busy" : ""}" type="button"
+                  data-action="yard-refresh" ${yardLoading ? "disabled" : ""}>
+            ${yardLoading ? "Refreshing…" : "Refresh positions"}
+          </button>
+        </div>
+      </div>`;
+
+    if (yardLoading && !board) {
+      return `${header}<div class="panel"><div class="panel-body"><div class="empty-state"><strong>Loading…</strong></div></div></div>`;
+    }
+    if (yardError) {
+      return `${header}<div class="panel"><div class="panel-body"><div class="empty-state">
+        <strong>Could not load the yard</strong><p>${escapeHtml(yardError)}</p></div></div></div>`;
+    }
+
+    // Positions are the one part that can be missing or old. Say so above the
+    // table: an empty yard and a failed Geotab call look identical otherwise.
+    const positionNote = positions.ok
+      ? (positions.stale
+        ? `<div class="yard-banner">Showing the last known positions${positions.fetchedAt ? ` from ${yardClock(positions.fetchedAt)}` : ""}. Geotab did not answer the latest refresh.</div>`
+        : "")
+      : `<div class="yard-banner"><strong>No live positions.</strong> ${escapeHtml(positions.error || "Geotab did not answer.")}
+          ${positions.zonesSeen ? `<div class="dim">Zones Geotab returned: ${escapeHtml(positions.zonesSeen.join(", "))}</div>` : ""}</div>`;
+
+    const rows = yardVisibleRows();
+    const sel = (value, current) => (String(value) === String(current) ? " selected" : "");
+    const opts = (list, current) => list.map((v) => `<option value="${escapeHtml(v)}"${sel(v, current)}>${escapeHtml(v)}</option>`).join("");
+
+    // The yard picker only appears when the account really has more than one
+    // (Triple J: CLT and Jefferson). One-yard accounts get no dead control.
+    const yardPicker = facets.yards.length > 1 ? `
+      <label class="yard-field">
+        <span>Yard</span>
+        <select data-yard-filter="yard">
+          <option value="">All yards</option>
+          ${opts(facets.yards, yardFilter.yard)}
+        </select>
+      </label>` : "";
+
+    const filters = `
+      <div class="panel">
+        <div class="panel-body yard-filters">
+          ${yardPicker}
+          <label class="yard-field"><span>Fuel</span>
+            <select data-yard-filter="fuel"><option value="">Any fuel</option>${opts(facets.fuels, yardFilter.fuel)}</select></label>
+          <label class="yard-field"><span>Make</span>
+            <select data-yard-filter="make"><option value="">Any make</option>${opts(facets.makes, yardFilter.make)}</select></label>
+          <label class="yard-field"><span>Type</span>
+            <select data-yard-filter="type"><option value="">Any type</option>${opts(facets.types, yardFilter.type)}</select></label>
+          <label class="yard-field"><span>Body</span>
+            <select data-yard-filter="body"><option value="">Any body</option>${opts(facets.bodies, yardFilter.body)}</select></label>
+          <label class="yard-field"><span>Where</span>
+            <select data-yard-filter="presence">
+              <option value=""${sel("", yardFilter.presence)}>Anywhere</option>
+              <option value="yard"${sel("yard", yardFilter.presence)}>In the yard</option>
+              <option value="out"${sel("out", yardFilter.presence)}>Out</option>
+              <option value="stale"${sel("stale", yardFilter.presence)}>No recent fix</option>
+              <option value="nofix"${sel("nofix", yardFilter.presence)}>No position</option>
+            </select></label>
+          <label class="yard-field"><span>Sort</span>
+            <select data-yard-sort>
+              <option value="default"${sel("default", yardSort)}>Here first, then soonest back</option>
+              <option value="eta"${sel("eta", yardSort)}>Soonest back</option>
+              <option value="truck"${sel("truck", yardSort)}>Truck number</option>
+            </select></label>
+          <label class="yard-field grow"><span>Search</span>
+            <input type="search" data-yard-search placeholder="Truck, driver, block, note"
+                   value="${escapeHtml(yardFilter.search)}"></label>
+          <label class="yard-check">
+            <input type="checkbox" data-yard-dispatchable ${yardDispatchableOnly ? "checked" : ""}>
+            Ready to dispatch only
+          </label>
+          <div class="yard-chips">
+            ${YARD_TRAIT_CHIPS.map(([key, label]) => `
+              <button type="button" class="chip ${yardFilter.traits.includes(key) ? "on" : ""}"
+                      data-action="yard-trait" data-trait="${key}">${label}</button>`).join("")}
+            ${(yardFilter.yard || yardFilter.fuel || yardFilter.make || yardFilter.type || yardFilter.body
+              || yardFilter.presence || yardFilter.search || yardFilter.traits.length || yardDispatchableOnly)
+              ? `<button type="button" class="chip clear" data-action="yard-clear">Clear filters</button>` : ""}
+          </div>
+        </div>
+      </div>`;
+
+    const summary = `
+      <div class="yard-counts">
+        <button type="button" class="yard-count ${yardFilter.presence === "yard" ? "on" : ""}" data-action="yard-only-here">
+          <strong>${counts.inYard || 0}</strong><span>in the yard</span></button>
+        <button type="button" class="yard-count ${yardDispatchableOnly ? "on" : ""}" data-action="yard-only-ready">
+          <strong>${counts.dispatchable || 0}</strong><span>ready to dispatch</span></button>
+        <button type="button" class="yard-count ${yardFilter.presence === "out" ? "on" : ""}" data-action="yard-only-out">
+          <strong>${counts.out || 0}</strong><span>out</span></button>
+        <div class="yard-count muted"><strong>${counts.unknown || 0}</strong><span>position unknown</span></div>
+      </div>`;
+
+    const body = rows.length ? `
+      <table class="data-table yard-table">
+        <thead><tr>
+          <th>Truck</th><th>What it is</th><th>Where</th><th>Back at</th><th>Driver / block</th>
+        </tr></thead>
+        <tbody>
+          ${rows.map((row) => {
+            // A stale fix still says WHERE the truck last was. Showing only
+            // "No recent fix" made a truck asleep in the yard for three days
+            // look exactly like one that vanished on the road, so the zone
+            // comes too -- greyed, because we are reporting its last known
+            // place, not vouching for where it is now.
+            const staleWhere = row.zone
+              ? `<span class="pill gray">${escapeHtml(row.zone)}</span>`
+                + `<div class="dim">${escapeHtml(row.presenceLabel)}${row.fixAgeMinutes != null ? ` — ${yardGapLabel(row.fixAgeMinutes)} ago` : ""}</div>`
+              : `<span class="pill gray">${escapeHtml(row.presenceLabel)}</span>`
+                + (row.fixAgeMinutes != null ? `<div class="dim">${escapeHtml(yardGapLabel(row.fixAgeMinutes))} ago</div>` : "");
+
+            const where = row.presence === "yard"
+              ? `<span class="pill green">${escapeHtml(row.zone || "In yard")}</span>`
+              : row.presence === "out"
+                ? `<span class="pill">Out</span>`
+                : staleWhere;
+
+            const back = row.presence === "yard"
+              ? `<span class="dim">here</span>`
+              : row.etaAt
+                ? `<strong class="${row.etaOverdue ? "eta-late" : ""}">${yardClock(row.etaAt)}</strong>
+                   <div class="dim">${escapeHtml(yardGapLabel(row.etaMinutes))}${row.etaOverdue ? " — due back" : ""}</div>`
+                : `<span class="dim">unknown</span>`;
+
+            const what = [row.fuel, row.make, row.vehicleType, row.body]
+              .filter(Boolean).map((v) => `<span class="tag">${escapeHtml(v)}</span>`).join(" ");
+
+            return `<tr class="${row.outOfService ? "row-down" : ""}">
+              <td><strong>${escapeHtml(row.truck)}</strong>
+                  ${row.outOfService ? `<div class="pill red">${escapeHtml(row.status || "Out of service")}</div>` : ""}</td>
+              <td>${what || `<span class="dim">—</span>`}</td>
+              <td>${where}${row.fixAgeMinutes != null && row.presence !== "yard"
+                    ? `<div class="dim">fix ${escapeHtml(yardGapLabel(-row.fixAgeMinutes))}</div>` : ""}</td>
+              <td>${back}</td>
+              <td>${row.blockDrivers ? escapeHtml(row.blockDrivers) : `<span class="dim">—</span>`}
+                  ${row.blockId ? `<div class="dim">${escapeHtml(row.blockId)}${row.blockRoute ? ` · ${escapeHtml(row.blockRoute)}` : ""}</div>` : ""}</td>
+            </tr>`;
+          }).join("")}
+        </tbody>
+      </table>` : `<div class="empty-state"><strong>No truck matches these filters.</strong></div>`;
+
+    return `${header}${positionNote}${summary}${filters}
+      <div class="panel"><div class="panel-body">
+        <div class="dim yard-foot">${rows.length} of ${counts.total || 0} trucks${
+          board && board.generatedAt ? ` · read ${yardClock(board.generatedAt)}` : ""}</div>
+        ${body}
+      </div></div>`;
+  }
+
   function renderTruckAssign(user) {
     if (!taLoadedOnce) {
       taLoadedOnce = true;
@@ -8102,6 +8397,38 @@ if (recapToggle) {
     switch (action.dataset.action) {
       case "ta-suggest": { taSuggest(); return; }
       case "ta-clear": { taClearDay(); return; }
+      case "yard-refresh": { loadYardBoard({ refresh: true }); return; }
+      case "yard-trait": {
+        const trait = action.dataset.trait;
+        if (trait) {
+          yardFilter.traits = yardFilter.traits.includes(trait)
+            ? yardFilter.traits.filter((t) => t !== trait)
+            : [...yardFilter.traits, trait];
+          render();
+        }
+        return;
+      }
+      case "yard-clear": {
+        yardFilter = { yard: "", fuel: "", make: "", type: "", body: "", presence: "", search: "", traits: [] };
+        yardDispatchableOnly = false;
+        render();
+        return;
+      }
+      case "yard-only-here": {
+        yardFilter.presence = yardFilter.presence === "yard" ? "" : "yard";
+        render();
+        return;
+      }
+      case "yard-only-out": {
+        yardFilter.presence = yardFilter.presence === "out" ? "" : "out";
+        render();
+        return;
+      }
+      case "yard-only-ready": {
+        yardDispatchableOnly = !yardDispatchableOnly;
+        render();
+        return;
+      }
       case "ta-copy": { taCopyBoard(); return; }
       case "ta-paste-save": { taPasteRoster(); return; }
       case "ta-note-dismiss": { taNote = null; render(); return; }
@@ -8415,6 +8742,24 @@ case "hos-close-filters":
     }
 
 
+    // ---------- Yard ----------
+    const yardSelect = event.target.closest("[data-yard-filter]");
+    if (yardSelect) {
+      yardFilter[yardSelect.dataset.yardFilter] = yardSelect.value;
+      render();
+      return;
+    }
+    if (event.target.closest("[data-yard-sort]")) {
+      yardSort = event.target.value;
+      render();
+      return;
+    }
+    if (event.target.closest("[data-yard-dispatchable]")) {
+      yardDispatchableOnly = event.target.checked;
+      render();
+      return;
+    }
+
     // ---------- Truck Assignment ----------
     const taUpload = event.target.closest("[data-ta-upload]");
     if (taUpload) {
@@ -8671,6 +9016,14 @@ case "hos-close-filters":
     // Don't re-render on login view to avoid clearing form inputs
     if (currentView === "login") return;
 
+    const yardSearch = event.target.closest("[data-yard-search]");
+    if (yardSearch && currentView === "yard") {
+      yardFilter.search = yardSearch.value;
+      yardPreserveSearchFocus = true;
+      window.clearTimeout(handleInput.searchTimer);
+      handleInput.searchTimer = window.setTimeout(render, 120);
+      return;
+    }
     const hosSearch = event.target.closest("[data-hos-search]");
     if (hosSearch && currentView === "owner-hos") {
       ownerHosSearchText = hosSearch.value;
@@ -8739,6 +9092,7 @@ if (netradyneSearch && currentView === 'netradyne-dashboard') {
         showToast(data.error || "Email or password is incorrect.");
         return;
       }
+      yardEnabled = data.yardEnabled === true;
       const appUser = applyServerUser(data.user, data.account);
       session = { userId: appUser.id };
       currentView = defaultView(appUser);

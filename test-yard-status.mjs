@@ -57,7 +57,11 @@ const at = (id, lat, lon, minutesAgo = 5) => ({
   // The labels a dispatcher reads.
   assert.equal(yardLabel(out.byTruck["39275"]), "at MGE Home Yard");
   assert.equal(yardLabel(out.byTruck["39530"]), "on the road");
-  assert.equal(yardLabel(out.byTruck["59168"]), "no fix for 4h");
+  // A stale fix still reports where the truck last was: a unit asleep in the
+  // yard must not read the same as one that vanished on the road.
+  assert.equal(yardLabel(out.byTruck["59168"]), "last at MGE Home Yard, no fix for 4h");
+  assert.equal(out.byTruck["59168"].zone, "MGE Home Yard", "a stale fix keeps its zone");
+  assert.equal(out.byTruck["59168"].state, YARD_STALE, "but it is still not vouched for");
   assert.equal(yardLabel(out.byTruck["41002"]), "no position");
   assert.equal(yardLabel(null), "not in Geotab");
 }
@@ -193,6 +197,20 @@ const yard = {
   });
   assert.equal(out.byTruck["39275"].zone, "CLT");
   assert.equal(yardLabel(out.byTruck["39275"]), "at CLT");
+}
+
+// A stale fix OUTSIDE every yard reports no zone -- we must not imply a place
+// we never saw it. "Last at MGE" is useful; inventing one would not be.
+{
+  const out = yardStatusByTruck({
+    devices: [device("d1", "39275")],
+    statuses: [at("d1", 33.50, -84.10, 300)],   // 5h old, nowhere near the yard
+    zones: [YARD],
+    now: NOW,
+  });
+  assert.equal(out.byTruck["39275"].state, YARD_STALE);
+  assert.equal(out.byTruck["39275"].zone, "", "a stale fix outside every yard claims no zone");
+  assert.equal(yardLabel(out.byTruck["39275"]), "no fix for 5h");
 }
 
 console.log("test-yard-status.mjs — all passed");

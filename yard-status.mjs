@@ -72,12 +72,17 @@ export function yardStatusByTruck({
     let zone = "";
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
       state = YARD_NOFIX;
-    } else if (ageMs != null && ageMs > maxFixAgeMs) {
-      state = YARD_STALE;
     } else {
+      // Where the last fix puts it, however old that fix is. A truck whose
+      // unit went to sleep in the yard three days ago still has a useful
+      // answer -- "last seen at MGE" -- and withholding it was making a parked
+      // truck look as unknown as one that vanished on the road. The state
+      // stays `stale`: we are saying where it last was, not vouching for now.
       const found = (zones || []).find((z) => pointInPolygon(lat, lon, z?.points));
       zone = found ? String(found.name || "") : "";
-      state = found ? YARD_IN : YARD_OUT;
+      state = (ageMs != null && ageMs > maxFixAgeMs)
+        ? YARD_STALE
+        : (found ? YARD_IN : YARD_OUT);
     }
 
     const entry = {
@@ -122,9 +127,10 @@ export function yardLabel(entry) {
   switch (entry.state) {
     case YARD_IN: return entry.zone ? `at ${entry.zone}` : "at the yard";
     case YARD_OUT: return "on the road";
-    case YARD_STALE: return entry.ageMinutes != null
-      ? `no fix for ${hours(entry.ageMinutes)}`
-      : "no recent fix";
+    case YARD_STALE: {
+      const age = entry.ageMinutes != null ? `no fix for ${hours(entry.ageMinutes)}` : "no recent fix";
+      return entry.zone ? `last at ${entry.zone}, ${age}` : age;
+    }
     default: return "no position";
   }
 }

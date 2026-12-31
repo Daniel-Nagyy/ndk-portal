@@ -9,6 +9,7 @@
 //
 // Nothing here retries. A credential error is returned as it is, so the
 // two-strike auth block in geotab.mjs stays the only thing counting failures.
+import { readFileSync } from "node:fs";
 import { getAccountCredentials } from "./db.mjs";
 import { getZones, getVehiclePositions, simplifyError } from "./geotab.mjs";
 import { isYardZone } from "./yard.mjs";
@@ -52,15 +53,43 @@ export function clearYardCache(accountId = null) {
 export function peekYard(accountId) {
   const hit = cache.get(accountId);
   if (!hit) return null;
-  return { ok: true, stale: Date.now() - hit.fetchedAt > TTL_MS, ...hit.data };
+  return {
+    ok: true,
+    stale: Date.now() - hit.fetchedAt > TTL_MS,
+    fetchedAt: new Date(hit.fetchedAt).toISOString(),
+    ...hit.data
+  };
 }
 
 // Always resolves. The board is useful without Geotab, so a failure comes back
 // as { ok: false, error } rather than throwing and taking the page with it.
+// Local testing only. Geotab positions cannot be faked through the normal
+// path, so without this the yard page can only be exercised against a live
+// fleet. Guarded twice: the variable must be set AND the process must not be
+// production, so setting it by accident on Railway does nothing.
+//
+//   YARD_FIXTURE=./data/yard-fixture.json npm start
+function yardFixture() {
+  const path = process.env.YARD_FIXTURE;
+  if (!path || process.env.NODE_ENV === "production") return null;
+  try {
+    const raw = readFileSync(path, "utf8");
+    const data = JSON.parse(raw);
+    return { ok: true, stale: false, fixture: true, fetchedAt: new Date().toISOString(), ...data };
+  } catch (error) {
+    return { ok: false, error: `YARD_FIXTURE could not be read: ${error.message}` };
+  }
+}
+
 export async function yardForAccount(accountId, { force = false } = {}) {
+  const fixture = yardFixture();
+  if (fixture) return fixture;
+
   const hit = cache.get(accountId);
   const age = hit ? Date.now() - hit.fetchedAt : Infinity;
-  if (!force && hit && age < TTL_MS) return { ok: true, stale: false, ...hit.data };
+  if (!force && hit && age < TTL_MS) {
+    return { ok: true, stale: false, fetchedAt: new Date(hit.fetchedAt).toISOString(), ...hit.data };
+  }
 
   if (inFlight.has(accountId)) return inFlight.get(accountId);
 
@@ -101,14 +130,19 @@ export async function yardForAccount(accountId, { force = false } = {}) {
         statuses: positions.statuses,
         zones,
       });
-      cache.set(accountId, { data, fetchedAt: Date.now() });
-      return { ok: true, stale: false, ...data };
+      const fetchedAt = Date.now();
+      cache.set(accountId, { data, fetchedAt });
+      return { ok: true, stale: false, fetchedAt: new Date(fetchedAt).toISOString(), ...data };
     } catch (error) {
       const message = simplifyError(error);
       // Stale positions, clearly labelled, beat no positions at all: a truck
       // that was in the yard twelve minutes ago is still worth knowing about.
       if (hit && age < STALE_MS) {
-        return { ok: true, stale: true, error: message, ...hit.data };
+        return {
+          ok: true, stale: true, error: message,
+          fetchedAt: new Date(hit.fetchedAt).toISOString(),
+          ...hit.data
+        };
       }
       return { ok: false, error: message };
     } finally {

@@ -47,6 +47,8 @@ import { startTourWatch } from './tour-watch.mjs';
 import { getZones, getVehiclePositions } from './geotab.mjs';
 import { isYardZone, trucksInYard } from './yard.mjs';
 import { yardForAccount, peekYard } from './yard-cache.mjs';
+import { buildYardBoard } from './yard-board.mjs';
+import { yardEnabledFor } from './yard-access.mjs';
 import { notifyAccount, sendPushToAccount } from './notify.mjs';
 dotenv.config();
 
@@ -260,7 +262,9 @@ const requestHandler = (req, res) => {  // CORS Headers
         }
         const { token, expires } = createSession(user.id);
         const account = user.account_id ? dbPublicAccount(getAccount(user.account_id)) : null;
-        sendJson(200, { success: true, user: publicUser(user), account }, { 'Set-Cookie': sessionCookie(token, expires) });
+        const yardEnabled = ['dispatcher', 'manager', 'owner', 'superadmin'].includes(user.role)
+          && yardEnabledFor(user.account_id);
+        sendJson(200, { success: true, user: publicUser(user), account, yardEnabled }, { 'Set-Cookie': sessionCookie(token, expires) });
       } catch (error) {
         sendJson(500, { success: false, error: simplifyError(error) });
       }
@@ -278,7 +282,11 @@ const requestHandler = (req, res) => {  // CORS Headers
     const user = getAuthUser(req);
     if (!user) return sendJson(200, { success: true, user: null });
     const account = user.account_id ? dbPublicAccount(getAccount(user.account_id)) : null;
-    sendJson(200, { success: true, user: publicUser(user), account });
+    // The nav entry follows the same allowlist as the route, so a user who
+    // would get a 403 is not shown a page they cannot load.
+    const yardEnabled = ['dispatcher', 'manager', 'owner', 'superadmin'].includes(user.role)
+      && yardEnabledFor(user.account_id);
+    sendJson(200, { success: true, user: publicUser(user), account, yardEnabled });
     return;
   }
 
@@ -1170,6 +1178,14 @@ const SLOT_ACCOUNTS = (process.env.DRIVER_SLOTS_ACCOUNTS || '')
   // block's real span, and the board checks every truck against every other
   // block it is on. Account-scoped like everything else; a superadmin may name
   // another account with ?accountId=.
+  const yardAccountFor = (user, requested) => {
+    if (!user) return null;
+    if (!['dispatcher', 'manager', 'owner', 'superadmin'].includes(user.role)) return null;
+    const accountId = user.role === 'superadmin' ? (requested || user.account_id) : user.account_id;
+    if (!accountId || !canAccessAccount(user, accountId)) return null;
+    return yardEnabledFor(accountId) ? accountId : null;
+  };
+
   const assignAccountFor = (user, requested) => {
     if (!user) return null;
     if (!['dispatcher', 'manager', 'superadmin'].includes(user.role)) return null;
@@ -1254,6 +1270,63 @@ const SLOT_ACCOUNTS = (process.env.DRIVER_SLOTS_ACCOUNTS || '')
         sendJson(200, {
           success: true, accountId,
           ...assignBoardFor(accountId, day, url.searchParams.get('turnaround'), yardState),
+        });
+      } catch (error) {
+        sendJson(500, { success: false, error: simplifyError(error) });
+      }
+    })();
+    return;
+  }
+
+  // The yard page: what is parked here now, and what is coming back next.
+  //
+  //   GET /api/yard/board[?accountId=...][&refresh=1]
+  //
+  // Filtering is done in the browser against the rows returned here, so
+  // changing a filter costs nothing and never touches Geotab. Positions come
+  // from the shared per-account cache for the same reason the assignment board
+  // uses it: opening a page must not start a Geotab login of its own.
+  if (url.pathname === '/api/yard/board' && req.method === 'GET') {
+    const authUser = getAuthUser(req);
+    if (!authUser) return sendJson(401, { success: false, error: 'Not authenticated' });
+    // Owners see their own yard too, so this is wider than the assignment
+    // board's scope -- but no wider: still the user's own account unless a
+    // superadmin names another, and still checked by canAccessAccount.
+    const accountId = yardAccountFor(authUser, url.searchParams.get('accountId'));
+    if (!accountId) return sendJson(403, { success: false, error: 'Not allowed for this account' });
+
+    (async () => {
+      try {
+        const yardState = await yardForAccount(accountId, {
+          force: url.searchParams.get('refresh') === '1',
+        });
+
+        // Blocks around today, so a truck on an overnight run that started
+        // yesterday still reports when it is due back.
+        const today = new Date().toISOString().slice(0, 10);
+        const blocks = assignBlocksAround(accountId, today, { daysBefore: 2, daysAfter: 2 });
+        const { assignments } = getTruckAssignments(accountId);
+
+        const board = buildYardBoard({
+          yardStatus: yardState.ok ? yardState : { byTruck: {} },
+          roster: truckRoster(accountId),
+          blocks,
+          assignments,
+        });
+
+        sendJson(200, {
+          success: true,
+          accountId,
+          ...board,
+          // Positions are the one part that can be missing or old; say so
+          // plainly rather than letting an empty yard look like a quiet day.
+          positions: {
+            ok: Boolean(yardState.ok),
+            stale: Boolean(yardState.stale),
+            error: yardState.ok ? null : (yardState.error || null),
+            fetchedAt: yardState.fetchedAt || null,
+            zonesSeen: yardState.zonesSeen || null,
+          },
         });
       } catch (error) {
         sendJson(500, { success: false, error: simplifyError(error) });
@@ -2133,11 +2206,20 @@ server.listen(port, "0.0.0.0", () => {
     console.log("HOS Telegram alerts: disabled (set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env)");
   }
 
-  // Per-account HOS alert engine (Geotab → push + Telegram, 60 & 30 min thresholds).
-  startHosEngine();
-  startYardWatch();
+  // Local testing against a copy of the production database would otherwise
+  // poll the REAL Geotab and Netradyne logins and send REAL Telegram messages:
+  // a laptop left running is extra failed logins on accounts that have been
+  // locked before. ENGINES_OFF=1 serves the pages and nothing else.
+  if (process.env.ENGINES_OFF === '1') {
+    console.log('ENGINES_OFF=1 — no HOS engine, yard watch, tour watch or Netradyne polling.');
+    console.log('                 Pages and APIs work; nothing contacts a provider on a timer.');
+  } else {
+    // Per-account HOS alert engine (Geotab → push + Telegram, 60 & 30 min thresholds).
+    startHosEngine();
+    startYardWatch();
 
-  // Per-account tour watch (off duty when scheduled; stopped outside a site).
-  startTourWatch();
+    // Per-account tour watch (off duty when scheduled; stopped outside a site).
+    startTourWatch();
+  }
 });
-startPolling();
+if (process.env.ENGINES_OFF !== '1') startPolling();

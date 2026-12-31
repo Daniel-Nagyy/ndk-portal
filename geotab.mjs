@@ -68,6 +68,15 @@ async function geotabCallWithRetry(method, params, options = {}) {
 }
 
 const authCache = new Map();
+// One login at a time per credential. Callers that start together -- the yard
+// page asks for zones and positions in a Promise.all, and each used to
+// authenticate on its own -- both missed authCache and sent their own
+// Authenticate. That doubled the login attempts on every refresh, and when
+// Geotab rejected one of the pair while the other succeeded, the success's
+// clearAuthFailure() wiped the strike the rejection had just recorded: the
+// two-strike breaker could never reach two, which is the one thing protecting
+// an account that has been locked before.
+const authInFlight = new Map();
 
 // ---------- Credential circuit breaker ----------
 // A wrong password must NOT be retried on a schedule: Geotab locks the account
@@ -113,6 +122,10 @@ async function authenticate(credentials, options = {}) {
     return cached.auth;
   }
 
+  // Join a login already in progress for these same credentials rather than
+  // starting a second one.
+  if (!options.force && authInFlight.has(cacheKey)) return authInFlight.get(cacheKey);
+
   const fingerprint = credFingerprint(credentials);
   if (isAuthBlocked("geotab", cacheKey, fingerprint)) {
     const row = getAuthFailure("geotab", cacheKey);
@@ -122,12 +135,16 @@ async function authenticate(credentials, options = {}) {
   }
 
   let auth;
-  try {
-    auth = await geotabCallWithRetry("Authenticate", {
+  const attempt = (async () => {
+    return geotabCallWithRetry("Authenticate", {
       database: credentials.database,
       userName: credentials.userName,
       password: credentials.password
     }, { retries: 1, delayMs: 400, server, shouldRetry: (e) => !isCredentialError(e) });
+  })();
+  authInFlight.set(cacheKey, attempt);
+  try {
+    auth = await attempt;
   } catch (error) {
     if (isCredentialError(error)) {
       const row = recordAuthFailure("geotab", cacheKey, fingerprint, simplifyError(error));
@@ -139,6 +156,8 @@ async function authenticate(credentials, options = {}) {
       }
     }
     throw error;
+  } finally {
+    authInFlight.delete(cacheKey);
   }
 
   clearAuthFailure("geotab", cacheKey);
@@ -841,21 +860,61 @@ export async function getVehiclePositions(credentials) {
     server
   });
 
-  const [devices, statuses] = await Promise.all([
-    geotabCallWithRetry("Get", {
-      typeName: "Device",
-      credentials: auth.credentials
-    }, { retries: 2, delayMs: 400, server }),
-    // DeviceStatusInfo is the current snapshot per device: position, speed and
-    // whether the unit is still reporting. Far cheaper than querying LogRecord.
-    geotabCallWithRetry("Get", {
-      typeName: "DeviceStatusInfo",
-      credentials: auth.credentials
-    }, { retries: 2, delayMs: 400, server })
-  ]);
+  // Scope the vehicle list to the login's own groups, for the same reason the
+  // driver list is scoped: amazon_mm_na is shared between DSPs, and an
+  // unscoped "Get Device" answers with the whole Amazon fleet -- 5000 records,
+  // which is also Geotab's default truncation point, so the list is both
+  // another carrier's and arbitrarily cut. Asking Geotab to filter means the
+  // answer is this carrier's vehicles and comfortably under any limit.
+  const users = await geotabCallWithRetry("Get", {
+    typeName: "User",
+    credentials: auth.credentials
+  }, { retries: 2, delayMs: 400, server });
+  const { myGroupIds } = scopeContext(users, { ...credentials, username: credentials.username });
+
+  const deviceSearch = myGroupIds.size
+    ? { groups: [...myGroupIds].map((id) => ({ id })) }
+    : undefined;                       // only for a declared single-carrier db
+
+  // DeviceStatusInfo is the current snapshot per device: position, speed and
+  // whether the unit is still reporting. Far cheaper than querying LogRecord,
+  // and it is the SET WE DRIVE FROM. Listing Device and joining the other way
+  // round silently lost vehicles: on amazon_mm_na the group-scoped Device list
+  // still comes back truncated at Geotab's 5000-record default, and "Get" does
+  // not promise which 5000 -- measured against the real Triple J login, 52
+  // reporting vehicles joined to only 25 of them. Statuses are already scoped
+  // and few, so they bound the work and nothing reporting can fall off.
+  const statuses = await geotabCallWithRetry("Get", {
+    typeName: "DeviceStatusInfo",
+    ...(deviceSearch ? { search: deviceSearch } : {}),
+    credentials: auth.credentials
+  }, { retries: 2, delayMs: 400, server });
+
+  const wanted = [...new Set((statuses || [])
+    .map((s) => s.device?.id || s.deviceId || "")
+    .filter(Boolean))];
+
+  // Names for exactly those vehicles, asked for by id, so no truncation can
+  // apply. Batched, because one Get per vehicle would be 52 round trips.
+  const BATCH = Number(process.env.GEOTAB_MULTICALL_BATCH || 40);
+  const devices = [];
+  for (let i = 0; i < wanted.length; i += BATCH) {
+    const chunk = wanted.slice(i, i + BATCH);
+    const calls = chunk.map((id) => ({
+      method: "Get",
+      params: { typeName: "Device", search: { id }, credentials: auth.credentials }
+    }));
+    const res = await geotabCallWithRetry("ExecuteMultiCall", {
+      calls, credentials: auth.credentials
+    }, { retries: 1, delayMs: 600, server });
+    if (!Array.isArray(res) || res.length !== chunk.length) {
+      throw new Error("ExecuteMultiCall returned unexpected shape");
+    }
+    for (const one of res) if (Array.isArray(one) && one[0]) devices.push(one[0]);
+  }
 
   return {
-    devices: (devices || []).map((d) => ({
+    devices: devices.map((d) => ({
       id: d.id,
       name: d.name || "",
       licensePlate: d.licensePlate || "",
