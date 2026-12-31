@@ -1,8 +1,17 @@
 // Load Triple J's tractor fleet into the Truck Tracker. Run ON the Railway
 // container (railway ssh), where DB_PATH points at the production database.
 //
-//   node scripts/seed-trucks-triple-j.mjs            # preview, writes nothing
-//   node scripts/seed-trucks-triple-j.mjs --apply    # write
+//   node scripts/seed-trucks-triple-j.mjs                    # preview, writes nothing
+//   node scripts/seed-trucks-triple-j.mjs --apply            # add the missing trucks
+//   node scripts/seed-trucks-triple-j.mjs --prune --apply    # ...and delete everything else
+//
+// Adding is the default and it only ADDS: a truck already in the tracker is left
+// exactly as dispatch left it, every column of it. Pass --update to also refresh
+// the asset columns (make, fuel, body, licence, vin) on rows that are already there.
+//
+// --prune deletes every row of this account that is not one of the 52 assets below,
+// which is how you clear duplicates left by an older import. It deletes dispatch's
+// notes along with them, so it always lists what it will remove before doing it.
 //
 // This is what /trucksinyard and /cngsinyard read: the yard lookup takes live
 // positions from Geotab, then keeps only the trucks this tracker lists as active,
@@ -15,10 +24,12 @@
 // avoid reporting a broken truck as ready.
 //
 // Dispatcher-owned columns (issue, wo number, down date) are never overwritten.
-import { listAccounts, getAccount, listDownTrucks, upsertDownTruck } from "../db.mjs";
+import { listAccounts, getAccount, listDownTrucks, upsertDownTruck, deleteDownTruck } from "../db.mjs";
 
 const ACCOUNT_ID = process.argv.find((a) => !a.startsWith("--") && a !== process.argv[0] && a !== process.argv[1]) || "triple-j";
 const APPLY = process.argv.includes("--apply");
+const PRUNE = process.argv.includes("--prune");
+const UPDATE = process.argv.includes("--update");
 
 // Source: Triple J asset list, 30 Dec 2026 (52 tractors).
 // By default an existing row keeps the status dispatch gave it. The asset list is
@@ -106,12 +117,19 @@ for (const t of listDownTrucks(ACCOUNT_ID)) {
   byNumber.get(t.truckNumber).push(t);
 }
 
-let created = 0, updated = 0, statusKept = 0;
+let created = 0, updated = 0, skipped = 0, statusKept = 0;
 const rows = [];
 
 for (const a of ASSETS) {
   const id = `tj-${a.assetId}`;
   const prior = existingById.get(id);
+
+  // Add-only by default: an existing truck is dispatch's, not the asset list's.
+  if (prior && !UPDATE) {
+    skipped += 1;
+    rows.push(prior);
+    continue;
+  }
 
   let status = trackerStatus(a.status);
   if (prior && !REFRESH_STATUS && prior.status && prior.status !== status) {
@@ -149,8 +167,8 @@ const avail = rows.filter((r) => r.status === "Available").length;
 const cng = rows.filter((r) => r.fuel === "CNG").length;
 const cngAvail = rows.filter((r) => r.fuel === "CNG" && r.status === "Available").length;
 
-console.log(`${APPLY ? "Wrote" : "Would write"} ${rows.length} tractors to ${account.name} (${ACCOUNT_ID})`);
-console.log(`  new: ${created}   updated in place: ${updated}`);
+console.log(`${account.name} (${ACCOUNT_ID}): ${ASSETS.length} tractors in the asset list`);
+console.log(`  ${APPLY ? "added" : "would add"}: ${created}   ${UPDATE ? (APPLY ? "updated in place" : "would update in place") : "already there, left alone"}: ${UPDATE ? updated : skipped}`);
 console.log(`  Available: ${avail}   Unavailable: ${rows.length - avail}`);
 console.log(`  CNG: ${cng}   CNG + Available (what /cngsinyard can return): ${cngAvail}`);
 if (statusKept) {
@@ -165,6 +183,24 @@ const clashes = rows
 if (clashes.length) {
   console.log(`\n  WARNING: these truck numbers already exist under a different row id: ${clashes.join(", ")}`);
   console.log("  The yard lookup resolves duplicates to the worst status. Delete the old rows in the Truck Tracker.");
+}
+
+// --prune: anything of this account's that is not one of the 52 assets.
+const wantedIds = new Set(ASSETS.map((a) => `tj-${a.assetId}`));
+const extra = listDownTrucks(ACCOUNT_ID).filter((t) => !wantedIds.has(t.id));
+if (extra.length) {
+  if (PRUNE) {
+    console.log(`\n  ${APPLY ? "Deleting" : "Would delete"} ${extra.length} row(s) not in the asset list:`);
+    for (const t of extra) {
+      const note = [t.status, t.issue, t.woNumber].filter(Boolean).join(" | ");
+      console.log(`    ${t.truckNumber || "(no number)"}  id=${t.id}${note ? `  [${note}]` : ""}`);
+      if (APPLY) deleteDownTruck(t.id);
+    }
+    if (APPLY) console.log(`  ${ACCOUNT_ID} now has ${listDownTrucks(ACCOUNT_ID).length} truck(s).`);
+  } else {
+    console.log(`\n  ${extra.length} row(s) in the tracker are not in the asset list (duplicates or retired trucks).`);
+    console.log("  Pass --prune to list and delete them.");
+  }
 }
 
 if (!APPLY) console.log("\nPreview only. Re-run with --apply to write.");
