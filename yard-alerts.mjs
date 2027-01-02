@@ -20,7 +20,7 @@
 
 import { truckKey } from "./yard.mjs";
 import { namesMatch, isPlaceholderName } from "./name-match.mjs";
-import { clockMinutes, recapEndMs } from "./yard-recap.mjs";
+import { recapEndMs, recapStartMs } from "./yard-recap.mjs";
 
 export const TRUCK_SWAP = "truck-swap";
 export const TRUCK_NOLOGIN = "truck-nologin";
@@ -31,17 +31,10 @@ const DEFAULT_END_GRACE_MS = 2 * 60 * 60 * 1000;
 
 // And it is not running the moment the clock says so -- a driver logs into the
 // unit at the yard a few minutes before he pulls out. Alerting in that gap
-// would fire on every tour in the fleet, every morning.
-const DEFAULT_START_GRACE_MS = 30 * 60 * 1000;
-
-function recapStartMs(row) {
-  const date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(row?.dailyDate || "").trim());
-  const start = clockMinutes(row?.requestedStart);
-  if (!date || start == null) return null;
-  const d = new Date(Number(date[1]), Number(date[2]) - 1, Number(date[3]),
-    Math.floor(start / 60), start % 60, 0, 0);
-  return Number.isFinite(d.getTime()) ? d.getTime() : null;
-}
+// would fire on every tour in the fleet, every morning. Twenty minutes past
+// the start is the window dispatch asked for: long enough that a driver still
+// walking to his truck is not reported, short enough to be worth acting on.
+const DEFAULT_START_GRACE_MS = 20 * 60 * 1000;
 
 // Every truck this driver is logged into, as Geotab has it.
 function trucksLoggedInto(byTruck, driver) {
@@ -148,9 +141,22 @@ export function yardAlertMessage(alert, accountName = "") {
 
 // One key per situation, not per poll. Keyed on which truck he is actually in,
 // so a driver who moves from the wrong truck to another wrong truck is a new
-// alert, and a driver who stays put is not alerted every five minutes.
+// alert, and a driver who stays put is not alerted again.
+//
+// The tour is named by its date, driver and assigned truck as well as by the
+// recap's id. The id comes out of a stored JSON payload and is not guaranteed
+// to be there; on a row without one every key would collapse to the same
+// string, and since this key is now a permanent record of what has been sent,
+// that would silently suppress the alert for every other driver in the fleet
+// for good. The rest of the tuple identifies the tour on its own.
 export function yardAlertKey(accountId, alert) {
+  const tour = [
+    alert.recapId || "",
+    alert.dailyDate || "",
+    String(alert.driver || "").trim().toLowerCase(),
+    alert.assignedKey || "",
+  ].join("|");
   return alert.kind === TRUCK_SWAP
-    ? `${accountId}:${TRUCK_SWAP}:${alert.recapId}:${alert.actualKey}`
-    : `${accountId}:${TRUCK_NOLOGIN}:${alert.recapId}`;
+    ? `${accountId}:${TRUCK_SWAP}:${tour}:${alert.actualKey}`
+    : `${accountId}:${TRUCK_NOLOGIN}:${tour}`;
 }

@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { clockMinutes, recapEndMs, recapByTruck } from "./yard-recap.mjs";
 import { buildYardBoard } from "./yard-board.mjs";
+import { zonedToEpoch } from "./hos-coverage.mjs";
 
 let passed = 0;
 const failures = [];
@@ -32,11 +33,11 @@ test("a blank or junk time is null, never midnight", () => {
 // -------------------------------------------------------------- end of tour
 
 const day = "2026-12-30";
-const local = (iso, hhmm) => {
-  const [y, m, d] = iso.split("-").map(Number);
-  const [hh, mm] = hhmm.split(":").map(Number);
-  return new Date(y, m - 1, d, hh, mm, 0, 0).getTime();
-};
+// Recap clock times belong to the operation's timezone, not the machine's, so
+// the fixtures' clock has to be built the same way -- otherwise these tests
+// only pass where the developer's zone happens to match the fleet's, and the
+// UTC container that actually runs them is the one case nobody checks.
+const local = (iso, hhmm) => zonedToEpoch(iso, hhmm);
 
 test("a daytime tour ends on its own day", () => {
   assert.equal(recapEndMs({ dailyDate: day, requestedStart: "08:30", scheduledFinal: "18:30" }),

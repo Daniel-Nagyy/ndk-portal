@@ -14,14 +14,18 @@
 //     day would report a truck as nine hours overdue while the driver is still
 //     two hours from the yard.
 //
-//   * Recap times are clock times local to the domicile, with no zone on them.
-//     They are built as local times here, which is what the portal does
-//     everywhere else; on Railway that means the container's clock, and the
-//     deployment sets TZ for exactly this reason.
+//   * Recap times are clock times local to the domicile, with no zone on them,
+//     and they are resolved through the operation's timezone rather than the
+//     server's. An earlier version built them with the container's clock on the
+//     claim that the deployment set TZ -- it does not, the Dockerfile sets no
+//     TZ at all, so Railway runs UTC and every recap time landed five hours
+//     early. That put the board's "back at" five hours out and fired the
+//     not-logged-in alert on night tours hours before the driver had started.
 //
 // Pure: no database, no Geotab, no clock of its own.
 
 import { truckKey } from "./yard.mjs";
+import { zonedToEpoch } from "./hos-coverage.mjs";
 
 // "HH:MM" -> minutes past midnight. Anything else -> null, never 0, so a blank
 // column cannot read as midnight and put a truck back in the yard eight hours
@@ -34,21 +38,33 @@ export function clockMinutes(value) {
   return h * 60 + min;
 }
 
+// A wall-clock date, moved by whole days. Done in UTC so the arithmetic cannot
+// itself be bent by the server's zone; only the final resolve is zoned.
+function shiftDate(dateIso, days) {
+  const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateIso || "").trim());
+  if (!d) return null;
+  const ms = Date.UTC(Number(d[1]), Number(d[2]) - 1, Number(d[3])) + days * 86400000;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+// The moment a recap row's tour is scheduled to START, as epoch ms.
+export function recapStartMs(row) {
+  return zonedToEpoch(String(row?.dailyDate || "").trim(), row?.requestedStart);
+}
+
 // The moment a recap row's tour is scheduled to end, as epoch ms.
 export function recapEndMs(row) {
-  const date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(row?.dailyDate || "").trim());
   const end = clockMinutes(row?.scheduledFinal);
-  if (!date || end == null) return null;
+  if (end == null) return null;
 
   const start = clockMinutes(row?.requestedStart);
   // Past midnight: the finish is on the following day. With no start time to
   // compare against we cannot tell, so the row is taken at face value.
   const dayShift = start != null && end < start ? 1 : 0;
 
-  const d = new Date(Number(date[1]), Number(date[2]) - 1, Number(date[3]) + dayShift,
-    Math.floor(end / 60), end % 60, 0, 0);
-  const ms = d.getTime();
-  return Number.isFinite(ms) ? ms : null;
+  const onDate = shiftDate(row?.dailyDate, dayShift);
+  if (!onDate) return null;
+  return zonedToEpoch(onDate, row?.scheduledFinal);
 }
 
 // One entry per truck, from the recap rows for the days around now.

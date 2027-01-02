@@ -21,7 +21,7 @@
 import { writeFileSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { listAccounts, getAccountCredentials, getRecaps, isDriverMuted } from "./db.mjs";
+import { listAccounts, getAccountCredentials, getRecaps, isDriverMuted, alertSentBefore } from "./db.mjs";
 import { yardForAccount } from "./yard-cache.mjs";
 import { yardAlertsFor, yardAlertMessage, yardAlertKey, TRUCK_SWAP } from "./yard-alerts.mjs";
 import { notifyAccount } from "./notify.mjs";
@@ -37,8 +37,13 @@ const EVERY_MS = Number(process.env.YARD_SNAPSHOT_MS || 5 * 60_000);
 // Re-alerting about the same driver in the same wrong truck every five
 // minutes is how a focus group gets muted. Long, because neither situation
 // resolves quickly: the driver has to come back in to fix either one.
-const ALERT_COOLDOWN_MS = Number(process.env.YARD_ALERT_COOLDOWN_MS ?? 4 * 60 * 60 * 1000);
-const alertedAt = new Map();
+// Sent once per situation, not on a cooldown. A driver who is in the wrong
+// truck stays in it all tour, so a four-hour cooldown meant the same message
+// three times a shift; and because the map lived only in memory, a deploy
+// started the repeats over. The durable record of what has been sent is the
+// alerts table, checked through alertSentBefore. This map is still here as the
+// cheap guard for two passes inside one run, which is all it was ever good for.
+const alertedAt = new Set();
 
 export function yardSnapshotPath(accountId, primary = false) {
   return join(OUT_DIR, primary ? "yard-status.json" : `yard-status.${accountId}.json`);
@@ -108,8 +113,9 @@ export async function alertOnYardMismatches(account, now = Date.now()) {
     if (isDriverMuted(account.id, alert.driver)) continue;
 
     const key = yardAlertKey(account.id, alert);
-    if (now - (alertedAt.get(key) || 0) < ALERT_COOLDOWN_MS) continue;
-    alertedAt.set(key, now);
+    if (alertedAt.has(key)) continue;
+    if (alertSentBefore(account.id, key)) continue;
+    alertedAt.add(key);
 
     const { title, body, telegramText } = yardAlertMessage(alert, account.name);
     // Every fleet's main notifications chat gets these. Whether they also go to

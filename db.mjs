@@ -313,6 +313,23 @@ export function recordAlert({ accountId, kind, severity, title, body, dedupeKey,
   return getAlert(row.lastInsertRowid);
 }
 
+// Has this exact alert ever been sent for this account?
+//
+// The in-process cooldowns the senders keep are a guard against alerting twice
+// in one run; they are not a memory. They are empty after every deploy and
+// every restart, so an alert meant to go out ONCE -- a driver took the wrong
+// truck on this tour -- came back each time the service restarted, and again
+// whenever the cooldown lapsed while the tour was still running. Every alert
+// that is sent is recorded with the sender's own key, so the record is the
+// memory, and it survives both.
+export function alertSentBefore(accountId, dedupeKey) {
+  if (!dedupeKey) return false;
+  const row = db.prepare(`SELECT 1 FROM alerts
+    WHERE account_id = ? AND dedupe_key = ? LIMIT 1`)
+    .get(String(accountId || ""), String(dedupeKey).slice(0, 200));
+  return Boolean(row);
+}
+
 export function getAlert(id) {
   const row = db.prepare("SELECT * FROM alerts WHERE id = ?").get(id);
   return row ? shapeAlert(row) : null;
