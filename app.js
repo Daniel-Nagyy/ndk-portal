@@ -6727,7 +6727,7 @@ ${lowFuelLine}
     const body = rows.length ? `
       <table class="data-table yard-table">
         <thead><tr>
-          <th>Truck</th><th>What it is</th><th>Where</th><th>Back at</th><th>Driver / block</th>
+          <th>Truck</th><th>What it is</th><th>Fuel</th><th>Where</th><th>Back at</th><th>Driver / block</th>
         </tr></thead>
         <tbody>
           ${rows.map((row) => {
@@ -6775,6 +6775,20 @@ ${lowFuelLine}
                 ? `<span class="dim">nobody logged in</span>`
                 : `<span class="dim">—</span>`;
 
+            // Fuel as a percentage. Geotab only writes a reading while the
+            // engine runs, so a truck parked since Friday carries Friday's
+            // number -- which is the right answer, nothing having been burned
+            // since, but it is labelled with its age rather than passed off as
+            // live. A truck that never reports reads as "—", not as empty.
+            const fuelCell = row.fuelPercent == null
+              ? `<span class="dim">—</span>`
+              : `<strong class="${row.fuelLow ? "fuel-low" : ""}">${row.fuelPercent}%</strong>`
+                + (row.fuelSource === "recap"
+                  ? `<div class="dim">from recap</div>`
+                  : row.fuelStale && row.fuelAgeMinutes != null
+                    ? `<div class="dim">${escapeHtml(yardGapLabel(-row.fuelAgeMinutes))}</div>`
+                    : "");
+
             const what = [row.fuel, row.make, row.vehicleType, row.body]
               .filter(Boolean).map((v) => `<span class="tag">${escapeHtml(v)}</span>`).join(" ");
 
@@ -6782,6 +6796,7 @@ ${lowFuelLine}
               <td><strong>${escapeHtml(row.truck)}</strong>
                   ${row.outOfService ? `<div class="pill red">${escapeHtml(row.status || "Out of service")}</div>` : ""}</td>
               <td>${what || `<span class="dim">—</span>`}</td>
+              <td>${fuelCell}</td>
               <td>${where}${row.fixAgeMinutes != null && row.presence === "out"
                     ? `<div class="dim">fix ${escapeHtml(yardGapLabel(-row.fixAgeMinutes))}</div>` : ""}</td>
               <td>${back}</td>

@@ -72,6 +72,9 @@ export function recapByTruck(rows = [], now = Date.now()) {
       driver,
       endMs,
       dailyDate: String(row?.dailyDate || ""),
+      // The fuel percent dispatch typed on the recap. Only a fallback: it is
+      // what the tank read when the tour was written up, not what it reads now.
+      fuel: String(row?.fuel ?? "").trim(),
       requestedStart: String(row?.requestedStart || ""),
       scheduledFinal: String(row?.scheduledFinal || ""),
       blockId: String(row?.blockId || ""),

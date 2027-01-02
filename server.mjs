@@ -46,7 +46,7 @@ import { readinessForAccount } from './readiness-cache.mjs';
 import { startTourWatch } from './tour-watch.mjs';
 import { getZones, getVehiclePositions } from './geotab.mjs';
 import { isYardZone, trucksInYard } from './yard.mjs';
-import { yardForAccount, peekYard } from './yard-cache.mjs';
+import { yardForAccount, peekYard, fuelForAccount } from './yard-cache.mjs';
 import { buildYardBoard } from './yard-board.mjs';
 import { yardEnabledFor } from './yard-access.mjs';
 import { notifyAccount, sendPushToAccount } from './notify.mjs';
@@ -1306,9 +1306,14 @@ const SLOT_ACCOUNTS = (process.env.DRIVER_SLOTS_ACCOUNTS || '')
 
     (async () => {
       try {
-        const yardState = await yardForAccount(accountId, {
-          force: url.searchParams.get('refresh') === '1',
-        });
+        const refresh = url.searchParams.get('refresh') === '1';
+        // Fuel is fetched alongside the positions rather than after them: it is
+        // a separate Geotab call on its own much longer cache, and serialising
+        // the two would add its seconds to every board load for nothing.
+        const [yardState, fuelState] = await Promise.all([
+          yardForAccount(accountId, { force: refresh }),
+          fuelForAccount(accountId, { force: refresh }),
+        ]);
 
         // Blocks around today, so a truck on an overnight run that started
         // yesterday still reports when it is due back.
@@ -1329,6 +1334,7 @@ const SLOT_ACCOUNTS = (process.env.DRIVER_SLOTS_ACCOUNTS || '')
           blocks,
           assignments,
           recaps,
+          fuel: fuelState.byDevice || {},
           // The yards this account has, so the picker keeps offering one that
           // is simply empty right now.
           yards: yardState.ok ? (yardState.zones || []) : [],

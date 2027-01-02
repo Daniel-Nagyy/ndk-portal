@@ -89,6 +89,9 @@ export function yardStatusByTruck({
       truck: key,
       state,
       zone,
+      // Carried so a reading keyed by Geotab's device -- fuel -- can be joined
+      // to the truck number the office uses.
+      deviceId: String(device.id || ""),
       geotabName: String(device.name || ""),
       positionAt: status?.dateTime || null,
       ageMinutes: ageMs == null ? null : Math.round(ageMs / 60000),

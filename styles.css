@@ -5747,4 +5747,8 @@ tr:has(.hos-badge-short) { background: rgba(255, 77, 94, .07); }
 
 .yard-table .dim { color: var(--muted); font-size: 0.78rem; }
 .yard-table .eta-late { color: #ffb3b0; }
+/* A truck under the fuel threshold the daily recap warns drivers at. The
+   shared amber, not red: it can still be dispatched, it just wants fuelling
+   first. A hand-picked darker amber failed contrast against this dark table. */
+.yard-table .fuel-low { color: var(--amber); }
 .yard-table tr.row-down { opacity: 0.72; }

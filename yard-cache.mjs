@@ -12,9 +12,10 @@
 import { readFileSync } from "node:fs";
 import { getAccountCredentials, getAccount } from "./db.mjs";
 import { fleetYards } from "./fleet-config.mjs";
-import { getZones, getVehiclePositions, simplifyError } from "./geotab.mjs";
+import { getZones, getVehiclePositions, getFuelLevels, simplifyError } from "./geotab.mjs";
 import { isYardZone } from "./yard.mjs";
 import { yardStatusByTruck } from "./yard-status.mjs";
+import { latestFuelByDevice } from "./yard-fuel.mjs";
 
 // Yards this fleet actually uses, when their Geotab names do not say so.
 //
@@ -180,5 +181,60 @@ export async function yardForAccount(accountId, { force = false } = {}) {
   })();
 
   inFlight.set(accountId, promise);
+  return promise;
+}
+
+
+// Fuel readings, cached apart from positions and on a much longer clock.
+//
+// Two reasons it is not folded into the fetch above. It costs about eight
+// seconds against the real fleet -- a week of readings, a day at a time -- which
+// has no business sitting in front of a board that refreshes every ninety
+// seconds. And it does not change on that timescale anyway: a parked truck
+// reports nothing at all, and a running one moves a percent or two an hour.
+//
+// A failure here is not a failure of the board. Fuel is one column; positions
+// are the page. So this resolves to {} and the column reads as "not reported"
+// rather than taking the yard down with it.
+const FUEL_TTL_MS = Number(process.env.YARD_FUEL_TTL_MS || 20 * 60_000);
+
+const fuelCache = new Map();    // accountId -> { byDevice, fetchedAt }
+const fuelInFlight = new Map(); // accountId -> Promise
+
+export function clearFuelCache(accountId = null) {
+  if (accountId) fuelCache.delete(accountId); else fuelCache.clear();
+}
+
+export async function fuelForAccount(accountId, { force = false } = {}) {
+  const hit = fuelCache.get(accountId);
+  if (!force && hit && Date.now() - hit.fetchedAt < FUEL_TTL_MS) {
+    return { ok: true, byDevice: hit.byDevice, fetchedAt: new Date(hit.fetchedAt).toISOString() };
+  }
+  if (fuelInFlight.has(accountId)) return fuelInFlight.get(accountId);
+
+  const promise = (async () => {
+    try {
+      const creds = getAccountCredentials(accountId);
+      if (!creds?.geotab?.database || !creds.geotab.username) return { ok: false, byDevice: {} };
+      const { records } = await getFuelLevels(creds.geotab);
+      const byDevice = latestFuelByDevice(records);
+      const fetchedAt = Date.now();
+      fuelCache.set(accountId, { byDevice, fetchedAt });
+      return { ok: true, byDevice, fetchedAt: new Date(fetchedAt).toISOString() };
+    } catch (error) {
+      const message = simplifyError(error) || String(error?.message || error || "");
+      // Last good readings outlive a failed refresh by design: fuel a few hours
+      // older than intended is still the truck's fuel.
+      if (hit) {
+        return { ok: true, byDevice: hit.byDevice, error: message,
+          fetchedAt: new Date(hit.fetchedAt).toISOString() };
+      }
+      return { ok: false, byDevice: {}, error: message };
+    } finally {
+      fuelInFlight.delete(accountId);
+    }
+  })();
+
+  fuelInFlight.set(accountId, promise);
   return promise;
 }

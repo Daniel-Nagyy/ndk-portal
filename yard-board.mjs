@@ -23,11 +23,25 @@ import { truckTraits } from "./truck-assign.mjs";
 import { YARD_IN, YARD_OUT, YARD_STALE, YARD_NOFIX } from "./yard-status.mjs";
 import { recapByTruck } from "./yard-recap.mjs";
 import { namesMatch } from "./name-match.mjs";
+import { LOW_FUEL_PERCENT } from "./yard-fuel.mjs";
 
 // A block whose end has already passed by more than this is not a pending
 // return — the truck should be back, and showing "due 4 hours ago" as an ETA
 // reads as if it were still coming.
 const OVERDUE_GRACE_MS = 12 * 60 * 60 * 1000;
+
+// The recap's fuel cell is typed by hand, so it arrives as "78", "78%", "~80"
+// or blank. Anything that is not a plain percentage is no reading at all.
+function recapPercent(value) {
+  if (value == null || value === "") return null;
+  const digits = String(value).replace(/[^0-9.]/g, "");
+  // "n/a" strips to "", and Number("") is 0: an empty tank on a truck nobody
+  // measured. Only an actual figure counts.
+  if (!digits || digits === ".") return null;
+  const n = Number(digits);
+  if (!Number.isFinite(n) || n < 0 || n > 100) return null;
+  return n;
+}
 
 export const PRESENCE = {
   [YARD_IN]: "In yard",
@@ -126,6 +140,7 @@ export function buildYardBoard({
   assignments = {},
   recaps = [],
   yards = [],
+  fuel = {},
   now = Date.now(),
 } = {}) {
   const byTruck = yardStatus.byTruck || {};
@@ -173,6 +188,15 @@ export function buildYardBoard({
     const status = String(truck.status || "").trim();
     const outOfService = /^(down|unavailable)$/i.test(status);
 
+    // Fuel, keyed by Geotab's device rather than the truck number, because that
+    // is how the reading arrives. A truck with no position has no device to
+    // look up, which is why the recap's typed figure is kept as a fallback:
+    // five of this fleet's units never report fuel to Geotab at all.
+    const reading = (position?.deviceId && fuel[position.deviceId]) || null;
+    const recapFuel = recapPercent(recap?.fuel);
+    const fuelPercent = reading ? reading.percent : recapFuel;
+    const fuelSource = reading ? "geotab" : (recapFuel != null ? "recap" : "");
+
     rows.push({
       truck: truck.number,
       key,
@@ -213,6 +237,17 @@ export function buildYardBoard({
       // A unit Geotab reports as logged out, which is not the same as not
       // knowing: an empty truck in the yard is a truck nobody has taken.
       geotabLoggedOut: Boolean(position?.driverKnown && !geotabDriver),
+      // Fuel as a percentage, distinct from `fuel` above, which is the fuel
+      // TYPE the roster carries (CNG, Diesel). Null means not reported, which
+      // is not the same as empty.
+      fuelPercent: fuelPercent == null ? null : Math.round(fuelPercent),
+      fuelSource,
+      fuelAt: reading?.at || null,
+      // A reading can legitimately be days old: a parked truck reports nothing,
+      // and nothing is what it burns. Shown with its age rather than hidden.
+      fuelAgeMinutes: reading?.ageMinutes ?? null,
+      fuelStale: Boolean(reading?.stale),
+      fuelLow: fuelPercent != null && fuelPercent < LOW_FUEL_PERCENT,
       recapBlockId: recap?.blockId || "",
       recapTripId: recap?.tripId || "",
       recapFinal: recap?.scheduledFinal || "",

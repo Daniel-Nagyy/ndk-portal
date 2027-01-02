@@ -1003,6 +1003,71 @@ export async function rawDutyLogs(credentials, userId) {
   return { logs: logs || [], logsError, limit: DUTY_LOG_RESULTS_LIMIT };
 }
 
+// Fuel level per vehicle, as a percentage, newest reading for each.
+//
+// Geotab reports fuel as a StatusData record written while the engine runs, so
+// a parked truck simply stops producing them -- measured on the real Triple J
+// fleet over New Year, 47 of 52 units had a reading in the past 14 days but
+// only 2 in the past 24 hours. A window of days, not hours, is therefore the
+// only one that answers for a yard full of parked trucks, and every reading
+// carries its own timestamp so the board can say how old it is.
+//
+// The window is asked for one day at a time. Geotab caps an answer (measured:
+// 50000 records for an unbounded ask, of readings fourteen months old) and does
+// not promise which records it drops, so a single wide Get can silently lose
+// exactly the newest reading -- the failure this codebase has already been bitten
+// by twice, on duty logs and on the vehicle list. A day holds roughly a thousand
+// records for this fleet, which keeps every slice far from any limit.
+const FUEL_DIAGNOSTIC_ID = "DiagnosticFuelLevelId";
+const FUEL_WINDOW_DAYS = Number(process.env.GEOTAB_FUEL_DAYS || 7);
+
+export async function getFuelLevels(credentials, { days = FUEL_WINDOW_DAYS, now = Date.now() } = {}) {
+  const server = credentials.server || DEFAULT_SERVER;
+  const auth = await authenticate({
+    database: credentials.database,
+    userName: credentials.username,
+    password: credentials.password,
+    server,
+  });
+
+  const span = Math.max(1, Math.min(31, Math.round(days)));
+  const DAY = 24 * 60 * 60 * 1000;
+  const calls = [];
+  for (let i = 0; i < span; i += 1) {
+    calls.push({
+      method: "Get",
+      params: {
+        typeName: "StatusData",
+        search: {
+          diagnosticSearch: { id: FUEL_DIAGNOSTIC_ID },
+          fromDate: new Date(now - (i + 1) * DAY).toISOString(),
+          toDate: new Date(now - i * DAY).toISOString(),
+        },
+        credentials: auth.credentials,
+      },
+    });
+  }
+
+  const BATCH = Number(process.env.GEOTAB_MULTICALL_BATCH || 40);
+  const records = [];
+  for (let i = 0; i < calls.length; i += BATCH) {
+    const res = await geotabCallWithRetry("ExecuteMultiCall", {
+      calls: calls.slice(i, i + BATCH), credentials: auth.credentials,
+    }, { retries: 1, delayMs: 600, server });
+    if (!Array.isArray(res)) throw new Error("ExecuteMultiCall returned unexpected shape");
+    for (const one of res) if (Array.isArray(one)) records.push(...one);
+  }
+
+  return {
+    records: records.map((r) => ({
+      deviceId: String(r?.device?.id || ""),
+      data: r?.data,
+      dateTime: r?.dateTime || null,
+    })),
+    days: span,
+  };
+}
+
 export async function computeReadiness(credentials) {
   if (process.env.GEOTAB_MULTICALL === "1") {
     try {
